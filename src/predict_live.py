@@ -51,7 +51,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -251,7 +251,7 @@ def extract_latest_windows(
     raw_data: dict[str, Any],
     feature_names: Sequence[str],
     sequence_length: int = 10,
-    horizon_minutes: int = 10,
+    horizon_minutes: int = 5,
     drop_incomplete_minute: bool = True,
 ) -> dict[str, LiveTeamWindow]:
     """
@@ -293,7 +293,7 @@ def extract_all_windows(
     raw_data: dict[str, Any],
     feature_names: Sequence[str],
     sequence_length: int = 10,
-    horizon_minutes: int = 10,
+    horizon_minutes: int = 5,
 ) -> tuple[np.ndarray, pd.DataFrame]:
     """
     Slices every valid ``sequence_length``-minute window accumulated so far in each regular half.
@@ -400,14 +400,26 @@ def calibrate_logit(
     return probs.astype(np.float64)
 
 
+def _checkpoint_uses_residual_skip(ckpt: Mapping[str, Any]) -> bool:
+    """Detects whether a saved checkpoint uses the residual skip layer from minute ``t``."""
+    if "use_residual_skip" in ckpt:
+        return bool(ckpt["use_residual_skip"])
+    state_dict = ckpt.get("model_state_dict")
+    if isinstance(state_dict, Mapping):
+        return any(str(key).startswith("skip.") for key in state_dict)
+    return False
+
+
 def load_lstm_checkpoint(
     model_path: Path | str | None = None,
 ) -> tuple[Callable[[np.ndarray], np.ndarray], dict[str, Any]]:
     """
     Loads the trained ``GoalPredictorLSTM`` weights and metadata from a ``.pt`` checkpoint.
 
-    PyTorch is imported lazily here so feature extraction, URL parsing, ``pydoc``, and
-    non-torch unit tests work even in environments without ``torch`` installed.
+    Automatically supports both standard LSTM checkpoints and residual-skip checkpoints
+    (containing ``use_residual_skip=True`` or ``skip.*`` parameters). PyTorch is imported
+    lazily here so feature extraction, URL parsing, ``pydoc``, and non-torch unit tests
+    work even in environments without ``torch`` installed.
 
     Args:
         model_path: Path to the ``.pt`` checkpoint. Defaults to
@@ -446,8 +458,10 @@ def load_lstm_checkpoint(
             hidden_size: int,
             num_layers: int,
             dropout: float,
+            use_residual_skip: bool = False,
         ) -> None:
             super().__init__()
+            self.use_residual_skip = use_residual_skip
             self.lstm = nn.LSTM(
                 input_size=num_features,
                 hidden_size=hidden_size,
@@ -457,10 +471,14 @@ def load_lstm_checkpoint(
             )
             self.dropout = nn.Dropout(dropout)
             self.head = nn.Linear(hidden_size, 1)
+            self.skip = nn.Linear(num_features, 1, bias=False) if use_residual_skip else None
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             _, (h_n, _) = self.lstm(x)
-            return self.head(self.dropout(h_n[-1])).squeeze(-1)
+            logits = self.head(self.dropout(h_n[-1]))
+            if self.skip is not None:
+                logits = logits + self.skip(x[:, -1, :])
+            return logits.squeeze(-1)
 
     ckpt: dict[str, Any] = torch.load(resolved, map_location="cpu", weights_only=False)
     model = GoalPredictorLSTM(
@@ -468,6 +486,7 @@ def load_lstm_checkpoint(
         hidden_size=int(ckpt["hidden_size"]),
         num_layers=int(ckpt["num_layers"]),
         dropout=float(ckpt["dropout"]),
+        use_residual_skip=_checkpoint_uses_residual_skip(ckpt),
     )
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()

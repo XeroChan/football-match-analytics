@@ -17,6 +17,7 @@ from scipy.special import expit
 
 from src.lstm_data import FEATURE_NAMES
 from src.predict_live import (
+    _checkpoint_uses_residual_skip,
     calibrate_logit,
     extract_latest_windows,
     extract_match_id_from_url,
@@ -250,6 +251,28 @@ def test_resolve_default_model_path_finds_existing_checkpoint_and_raises_clear_t
 
     with pytest.raises(FileNotFoundError, match="Trained LSTM checkpoint not found"):
         load_lstm_checkpoint("models/lstm/does_not_exist.pt")
+
+
+def test_checkpoint_uses_residual_skip_detection() -> None:
+    """Verifies backward-compatible detection of legacy vs residual-skip checkpoints."""
+    legacy_ckpt = {
+        "model_state_dict": {"lstm.weight_ih_l0": None, "head.weight": None},
+    }
+    assert _checkpoint_uses_residual_skip(legacy_ckpt) is False
+
+    explicit_true = {"use_residual_skip": True, "model_state_dict": {"head.weight": None}}
+    assert _checkpoint_uses_residual_skip(explicit_true) is True
+
+    explicit_false = {
+        "use_residual_skip": False,
+        "model_state_dict": {"skip.weight": None, "head.weight": None},
+    }
+    assert _checkpoint_uses_residual_skip(explicit_false) is False
+
+    inferred_true = {
+        "model_state_dict": {"lstm.weight_ih_l0": None, "head.weight": None, "skip.weight": None},
+    }
+    assert _checkpoint_uses_residual_skip(inferred_true) is True
 
 
 @pytest.mark.skipif(not RAW_FILES, reason=f"No raw JSON files in {RAW_DIR}")

@@ -16,11 +16,8 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
-import shutil
 import time
-from pathlib import Path
 from typing import Any, ClassVar, Self
 
 from selenium import webdriver
@@ -62,7 +59,6 @@ class WhoScoredScraper:
         timeout_seconds: int = 25,
         poll_interval: float = 1.0,
         user_agent: str | None = None,
-        binary_location: str | None = None,
     ) -> None:
         """
         Initialize scraper configuration.
@@ -73,14 +69,11 @@ class WhoScoredScraper:
             timeout_seconds: Maximum time to wait for `matchCentreData` to load on the page.
             poll_interval: Seconds between checks when waiting for JS data to populate.
             user_agent: Custom User-Agent header string.
-            binary_location: Optional path to a Chromium-based browser executable.
-                Defaults to Brave if installed locally, otherwise Selenium's default Chrome.
         """
         self.headless = headless
         self.timeout_seconds = timeout_seconds
         self.poll_interval = poll_interval
         self.user_agent = user_agent or self.DEFAULT_USER_AGENT
-        self.binary_location = binary_location
         self._driver: webdriver.Chrome | None = None
 
     def __enter__(self) -> Self:
@@ -90,46 +83,9 @@ class WhoScoredScraper:
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         self.close()
 
-    @staticmethod
-    def _find_brave_binary() -> str | None:
-        """
-        Locates a local Brave browser binary (Chromium-based) to use instead of
-        downloading Chrome for Testing, returning `None` if not installed.
-        """
-        env_binary = os.environ.get("BRAVE_BINARY")
-        if env_binary and Path(env_binary).is_file():
-            return env_binary
-
-        candidates: list[Path] = []
-        if os.name == "nt":
-            brave_rel = Path("BraveSoftware", "Brave-Browser", "Application", "brave.exe")
-            for env_var, default_root in (
-                ("ProgramFiles", r"C:\Program Files"),
-                ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-                ("LOCALAPPDATA", ""),
-            ):
-                root = os.environ.get(env_var, default_root)
-                if root:
-                    candidates.append(Path(root) / brave_rel)
-        else:
-            candidates.append(Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"))
-            for name in ("brave-browser", "brave"):
-                which_path = shutil.which(name)
-                if which_path:
-                    candidates.append(Path(which_path))
-
-        for candidate in candidates:
-            if candidate.is_file():
-                return str(candidate)
-        return None
-
     def _build_chrome_options(self) -> Options:
         """Configures Chrome options to minimize automation detection."""
         options = Options()
-        binary_path = self.binary_location or self._find_brave_binary()
-        if binary_path:
-            options.binary_location = binary_path
-
         if self.headless:
             options.add_argument("--headless=new")
 
@@ -144,12 +100,8 @@ class WhoScoredScraper:
     def start(self) -> None:
         """Starts the underlying Chrome WebDriver instance if not already running."""
         if self._driver is None:
+            logger.info("Starting Chrome WebDriver (headless=%s)...", self.headless)
             options = self._build_chrome_options()
-            logger.info(
-                "Starting Chrome WebDriver (headless=%s, binary=%s)...",
-                self.headless,
-                options.binary_location or "default",
-            )
             self._driver = webdriver.Chrome(options=options)
             # Mask navigator.webdriver property to reduce bot-detection friction
             try:

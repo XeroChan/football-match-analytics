@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Self
 
 import pandas as pd
 import pytest
 
 from src.exporter import MatchDataExporter
+from src.main import run_pipeline
 from src.parser import parse_match
 from src.scraper import WhoScoredScraper
 from tests.conftest import RAW_DIR, RAW_FILES
@@ -65,16 +67,10 @@ def test_scraper_detects_unsaved_page_args() -> None:
     assert [u["key"] for u in unsaved] == ["newWhoScoredWidgetData"]
 
 
-def test_scraper_builds_chrome_options_1_to_1_and_uses_brave(tmp_path: Path) -> None:
-    """Checks 1:1 Chrome options, headless flag, and custom/Brave binary_location."""
-    fake_brave = tmp_path / "brave.exe"
-    fake_brave.write_bytes(b"")
-
-    visible_opts = WhoScoredScraper(
-        headless=False,
-        binary_location=str(fake_brave),
-    )._build_chrome_options()
-    assert visible_opts.binary_location == str(fake_brave)
+def test_scraper_builds_chrome_options() -> None:
+    """Checks Chrome options, headless flag, and custom user-agent configuration."""
+    visible_opts = WhoScoredScraper(headless=False)._build_chrome_options()
+    assert visible_opts.binary_location == ""
     assert visible_opts.page_load_strategy == "normal"
     assert "--headless=new" not in visible_opts.arguments
     assert "--disable-blink-features=AutomationControlled" in visible_opts.arguments
@@ -87,22 +83,125 @@ def test_scraper_builds_chrome_options_1_to_1_and_uses_brave(tmp_path: Path) -> 
     headless_opts = WhoScoredScraper(
         headless=True,
         user_agent="CustomAgent/1.0",
-        binary_location=str(fake_brave),
     )._build_chrome_options()
     assert "--headless=new" in headless_opts.arguments
     assert "user-agent=CustomAgent/1.0" in headless_opts.arguments
 
 
-def test_find_brave_binary_uses_env_override(
+def test_exporter_find_cached_raw_json_exact_match_id(tmp_path: Path) -> None:
+    """Checks that cached JSON lookup matches the exact match ID without prefix collisions."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    named_file = raw_dir / "match_1729376_Man_Utd_vs_Liverpool_raw.json"
+    named_file.write_text("{}", encoding="utf-8")
+
+    exporter = MatchDataExporter(output_dir=tmp_path / "output", raw_dir=raw_dir)
+    assert exporter.find_cached_raw_json(1729376) == named_file
+    assert exporter.find_cached_raw_json(1729) is None
+
+    bare_file = raw_dir / "match_42_raw.json"
+    bare_file.write_text("{}", encoding="utf-8")
+    assert exporter.find_cached_raw_json(42) == bare_file
+    assert exporter.find_cached_raw_json(4) is None
+
+
+def test_main_run_pipeline_skips_chrome_when_all_cached(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Checks that `_find_brave_binary` honors `BRAVE_BINARY` when the file exists."""
-    fake_brave = tmp_path / "brave.exe"
-    fake_brave.write_bytes(b"")
-    monkeypatch.setenv("BRAVE_BINARY", str(fake_brave))
+    """Checks that `run_pipeline` skips launching Chrome when all IDs are cached."""
+    raw_dir = tmp_path / "raw"
+    output_dir = tmp_path / "output"
+    exporter = MatchDataExporter(output_dir=output_dir, raw_dir=raw_dir)
+    exporter.save_raw_json(
+        {"matchId": 101, "score": "1 : 0", "home": {"name": "A"}, "away": {"name": "B"}},
+    )
 
-    assert WhoScoredScraper._find_brave_binary() == str(fake_brave)
+    class FailingScraper:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pytest.fail("WhoScoredScraper should not be started when all match IDs are cached")
+
+        def __enter__(self) -> Self:
+            pytest.fail("WhoScoredScraper should not be entered when all match IDs are cached")
+
+        def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+            pass
+
+    monkeypatch.setattr("src.main.WhoScoredScraper", FailingScraper)
+
+    results = run_pipeline(
+        match_ids=[101],
+        output_dir=output_dir,
+        raw_dir=raw_dir,
+        export_combined=False,
+    )
+    assert len(results) == 1
+    assert results[0][0].match_id == 101
+
+
+def test_main_run_pipeline_scrapes_only_uncached_sublist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks that `run_pipeline` only scrapes match IDs missing from the JSON cache."""
+    raw_dir = tmp_path / "raw"
+    output_dir = tmp_path / "output"
+    exporter = MatchDataExporter(output_dir=output_dir, raw_dir=raw_dir)
+    for cached_id in (101, 103):
+        exporter.save_raw_json(
+            {
+                "matchId": cached_id,
+                "score": "1 : 0",
+                "home": {"name": "Home"},
+                "away": {"name": "Away"},
+            },
+        )
+
+    scraped_ids: list[int] = []
+    enter_calls = 0
+
+    class RecordingScraper:
+        def __init__(self, headless: bool = False) -> None:
+            self.headless = headless
+
+        def __enter__(self) -> Self:
+            nonlocal enter_calls
+            enter_calls += 1
+            return self
+
+        def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+            pass
+
+        def scrape_match(self, match_id: int) -> dict[str, object]:
+            scraped_ids.append(match_id)
+            return {
+                "matchId": match_id,
+                "score": "2 : 1",
+                "home": {"name": "Home"},
+                "away": {"name": "Away"},
+            }
+
+    monkeypatch.setattr("src.main.WhoScoredScraper", RecordingScraper)
+
+    results = run_pipeline(
+        match_ids=[101, 102, 103, 104],
+        output_dir=output_dir,
+        raw_dir=raw_dir,
+        export_combined=False,
+    )
+    assert enter_calls == 1
+    assert scraped_ids == [102, 104]
+    assert {ds.match_id for ds, _ in results} == {101, 102, 103, 104}
+
+    scraped_ids.clear()
+    run_pipeline(
+        match_ids=[101, 102],
+        output_dir=output_dir,
+        raw_dir=raw_dir,
+        export_combined=False,
+        force_scrape=True,
+    )
+    assert scraped_ids == [101, 102]
 
 
 def test_exporter_raw_json_overwrite_and_reuse(tmp_path: Path) -> None:

@@ -64,7 +64,13 @@ class MatchDataExporter:
         """Finds an existing raw JSON file in `raw_dir` for the given `match_id`, if present."""
         if not match_id:
             return None
-        matches = sorted(self.raw_dir.glob(f"match_{match_id}*_raw.json"))
+        match_id_str = str(match_id)
+        pattern = re.compile(rf"^match_{re.escape(match_id_str)}(?:_.*)?_raw\.json$")
+        matches = sorted(
+            p
+            for p in self.raw_dir.glob(f"match_{match_id_str}*_raw.json")
+            if pattern.match(p.name)
+        )
         return matches[0] if matches else None
 
     def save_raw_json(

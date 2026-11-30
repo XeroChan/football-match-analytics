@@ -81,6 +81,7 @@ def run_pipeline(
     match_ids: int | Sequence[int] | None = None,
     from_json_files: Sequence[str | Path] | None = None,
     output_dir: str | Path = "output",
+    raw_dir: str | Path = "data/raw",
     combined_dir: str | Path | None = None,
     export_combined: bool = True,
     headless: bool = False,
@@ -91,7 +92,11 @@ def run_pipeline(
     Automatically reuses cached `data/raw/match_<id>_*.json` files unless `force_scrape=True`,
     and exports joined multi-match tables to `output/combined/` when `export_combined=True`.
     """
-    exporter = MatchDataExporter(output_dir=output_dir, combined_dir=combined_dir)
+    exporter = MatchDataExporter(
+        output_dir=output_dir,
+        raw_dir=raw_dir,
+        combined_dir=combined_dir,
+    )
     results: list[tuple[ParsedMatchDataset, ExportedFiles]] = []
     failed_items: list[tuple[str, str]] = []
 

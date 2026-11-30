@@ -931,8 +931,8 @@ def _parse_cli_args() -> argparse.Namespace:
     )
     cli.add_argument(
         "--output",
-        default="output/lstm_dataset.npz",
-        help="Output .npz archive path (default: 'output/lstm_dataset.npz').",
+        default="models/LSTM/datasets/lstm_dataset.npz",
+        help="Output .npz archive path (default: 'models/LSTM/datasets/lstm_dataset.npz').",
     )
     cli.add_argument(
         "--sequence-length",

@@ -9,3 +9,4 @@ data/
 output/
 *.json
 *.csv
+*.npz

@@ -8,8 +8,6 @@ the Dataset -> CSV boundary (`MatchDataExporter`).
 from __future__ import annotations
 
 import json
-import os
-import shutil
 from pathlib import Path
 
 import pandas as pd
@@ -17,7 +15,7 @@ import pytest
 
 from src.exporter import MatchDataExporter
 from src.parser import parse_match
-from src.scraper import WhoScoredScraper, _FastFirefoxService
+from src.scraper import WhoScoredScraper
 from tests.conftest import RAW_DIR, RAW_FILES
 
 
@@ -67,59 +65,44 @@ def test_scraper_detects_unsaved_page_args() -> None:
     assert [u["key"] for u in unsaved] == ["newWhoScoredWidgetData"]
 
 
-def test_scraper_builds_firefox_options() -> None:
-    """Checks Firefox options: eager load, prefs, optional UA override, and headless flag."""
-    visible_opts = WhoScoredScraper(headless=False)._build_firefox_options()
+def test_scraper_builds_chrome_options_1_to_1_and_uses_brave(tmp_path: Path) -> None:
+    """Checks 1:1 Chrome options, headless flag, and custom/Brave binary_location."""
+    fake_brave = tmp_path / "brave.exe"
+    fake_brave.write_bytes(b"")
+
+    visible_opts = WhoScoredScraper(
+        headless=False,
+        binary_location=str(fake_brave),
+    )._build_chrome_options()
+    assert visible_opts.binary_location == str(fake_brave)
     assert visible_opts.page_load_strategy == "normal"
-    assert visible_opts.preferences["dom.webdriver.enabled"] is False
-    assert visible_opts.preferences["useAutomationExtension"] is False
-    assert "general.useragent.override" not in visible_opts.preferences
-    assert "-headless" not in visible_opts.arguments
+    assert "--headless=new" not in visible_opts.arguments
+    assert "--disable-blink-features=AutomationControlled" in visible_opts.arguments
+    assert f"user-agent={WhoScoredScraper.DEFAULT_USER_AGENT}" in visible_opts.arguments
+    assert "--disable-infobars" in visible_opts.arguments
+    assert "--start-maximized" in visible_opts.arguments
+    assert visible_opts.experimental_options["excludeSwitches"] == ["enable-automation"]
+    assert visible_opts.experimental_options["useAutomationExtension"] is False
 
     headless_opts = WhoScoredScraper(
-        headless=True, user_agent="CustomAgent/1.0",
-    )._build_firefox_options()
-    assert "-headless" in headless_opts.arguments
-    assert headless_opts.preferences["general.useragent.override"] == "CustomAgent/1.0"
+        headless=True,
+        user_agent="CustomAgent/1.0",
+        binary_location=str(fake_brave),
+    )._build_chrome_options()
+    assert "--headless=new" in headless_opts.arguments
+    assert "user-agent=CustomAgent/1.0" in headless_opts.arguments
 
 
-def test_fast_firefox_service_ipv4_and_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Checks IPv4 host args, IPv4 service URL, and zero-network shutdown on Windows."""
-    service = _FastFirefoxService(port=44444)
-    args = service.command_line_args()
-    assert "--host" in args
-    assert args[args.index("--host") + 1] == "127.0.0.1"
-    assert service.service_url == "http://127.0.0.1:44444"
-
-    def fail_urlopen(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("send_remote_shutdown_command should not make network calls")
-
-    monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
-    service.send_remote_shutdown_command()
-
-
-def test_find_cached_geckodriver_picks_newest(
+def test_find_brave_binary_uses_env_override(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Checks that `_find_cached_geckodriver` returns None if empty and picks newest mtime."""
-    monkeypatch.delenv("SE_GECKODRIVER", raising=False)
-    monkeypatch.setenv("SE_CACHE_PATH", str(tmp_path))
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    """Checks that `_find_brave_binary` honors `BRAVE_BINARY` when the file exists."""
+    fake_brave = tmp_path / "brave.exe"
+    fake_brave.write_bytes(b"")
+    monkeypatch.setenv("BRAVE_BINARY", str(fake_brave))
 
-    assert WhoScoredScraper._find_cached_geckodriver() is None
-
-    binary_name = "geckodriver.exe" if os.name == "nt" else "geckodriver"
-    older = tmp_path / "geckodriver" / "win64" / "0.35.0" / binary_name
-    newer = tmp_path / "geckodriver" / "win64" / "0.36.0" / binary_name
-    older.parent.mkdir(parents=True, exist_ok=True)
-    newer.parent.mkdir(parents=True, exist_ok=True)
-    older.write_bytes(b"old")
-    newer.write_bytes(b"new")
-    os.utime(older, (1_000_000, 1_000_000))
-    os.utime(newer, (2_000_000, 2_000_000))
-
-    assert WhoScoredScraper._find_cached_geckodriver() == str(newer)
+    assert WhoScoredScraper._find_brave_binary() == str(fake_brave)
 
 
 def test_exporter_raw_json_overwrite_and_reuse(tmp_path: Path) -> None:

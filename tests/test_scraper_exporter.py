@@ -70,7 +70,7 @@ def test_scraper_detects_unsaved_page_args() -> None:
 def test_scraper_builds_firefox_options() -> None:
     """Checks Firefox options: eager load, prefs, optional UA override, and headless flag."""
     visible_opts = WhoScoredScraper(headless=False)._build_firefox_options()
-    assert visible_opts.page_load_strategy == "eager"
+    assert visible_opts.page_load_strategy == "normal"
     assert visible_opts.preferences["dom.webdriver.enabled"] is False
     assert visible_opts.preferences["useAutomationExtension"] is False
     assert "general.useragent.override" not in visible_opts.preferences

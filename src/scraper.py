@@ -147,7 +147,7 @@ class WhoScoredScraper:
     def _build_firefox_options(self) -> FirefoxOptions:
         """Configures Firefox options for fast page loads and minimal background noise."""
         options = FirefoxOptions()
-        options.page_load_strategy = "eager"
+        options.page_load_strategy = "normal"
         if self.headless:
             options.add_argument("-headless")
 

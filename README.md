@@ -1,4 +1,4 @@
-# Football Match Analytics ⚽📊
+# Football Match Analytics
 
 Projekt przeznaczony do pobierania, czyszczenia i analizy danych pomeczowych WhoScored (`matchCentreData` JSON) w tabelarycznym formacie **CSV**.
 

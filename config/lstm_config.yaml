@@ -1,0 +1,46 @@
+# Central LSTM configuration for data preparation, training, notebooks, and live inference.
+# Edit values here rather than hardcoding splits or hyperparameters across scripts/notebooks.
+
+experiment:
+  name: multitask_res_lstm
+  use_multitask: true
+  aux_loss_weight: 0.3
+
+data:
+  val_ratio: 0.10
+  test_ratio: 0.10
+  horizon_minutes: 10
+  sequence_length: 10
+  use_all_matches: true
+  use_npz_cache: true
+  seed: 42
+  high_xg_threshold: 0.15
+  train_stride: 2
+
+model:
+  hidden_size: 16
+  num_layers: 1
+  dropout: 0.5
+  use_residual_skip: true
+  mlp_hidden_size: 0
+
+training:
+  batch_size: 128
+  epochs: 30
+  learning_rate: 0.0002
+  weight_decay: 0.05
+  early_stopping_patience: 7
+  pos_weight_scale: 1.0
+  grad_clip: 1.0
+  num_workers: 0
+
+evaluation:
+  n_replay_matches: 5
+  alert_top_percent: 20
+
+paths:
+  data_dir: output
+  dataset_path: models/LSTM/datasets/lstm_dataset.npz
+  model_path: models/LSTM/lstm_goal_predictor.pt
+  metrics_dir: models/LSTM/metrics
+  elo_path: output/match_elo.csv

@@ -9,6 +9,7 @@ and integration on real raw JSON files.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -17,6 +18,7 @@ from scipy.special import expit
 
 from src.lstm_data import FEATURE_NAMES
 from src.predict_live import (
+    _checkpoint_num_aux_targets,
     _checkpoint_uses_residual_skip,
     calibrate_logit,
     extract_latest_windows,
@@ -273,6 +275,131 @@ def test_checkpoint_uses_residual_skip_detection() -> None:
         "model_state_dict": {"lstm.weight_ih_l0": None, "head.weight": None, "skip.weight": None},
     }
     assert _checkpoint_uses_residual_skip(inferred_true) is True
+
+
+def test_checkpoint_num_aux_targets_and_torch_roundtrip(tmp_path: Any) -> None:
+    """
+    Verifies auxiliary head detection for legacy vs multi-task checkpoints and exercises
+    ``load_lstm_checkpoint`` end-to-end on a real saved multi-task residual ``.pt`` file.
+    """
+    assert _checkpoint_num_aux_targets({"model_state_dict": {"head.weight": None}}) == 0
+    assert _checkpoint_num_aux_targets({"num_aux_targets": 2, "model_state_dict": {}}) == 2
+    assert _checkpoint_num_aux_targets({
+        "model_state_dict": {"aux_head.weight": np.zeros((2, 16), dtype=np.float32)},
+    }) == 2
+
+    torch = pytest.importorskip("torch")
+    nn = torch.nn
+
+    n_feat = len(FEATURE_NAMES)
+    hidden = 8
+
+    class DummyMultiTaskLSTM(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lstm = nn.LSTM(n_feat, hidden, batch_first=True)
+            self.dropout = nn.Dropout(0.0)
+            self.head = nn.Linear(hidden, 1)
+            self.skip = nn.Linear(n_feat, 1, bias=False)
+            self.aux_head = nn.Linear(hidden, 2)
+            self.aux_skip = nn.Linear(n_feat, 2, bias=False)
+
+        def forward(self, x: Any) -> Any:
+            _, (h_n, _) = self.lstm(x)
+            return (self.head(self.dropout(h_n[-1])) + self.skip(x[:, -1, :])).squeeze(-1)
+
+    torch.manual_seed(7)
+    ref_model = DummyMultiTaskLSTM()
+    ref_model.eval()
+    ckpt_path = tmp_path / "multitask.pt"
+    torch.save({
+        "model_state_dict": ref_model.state_dict(),
+        "feature_names": list(FEATURE_NAMES),
+        "feature_mean": np.zeros(n_feat, dtype=np.float32),
+        "feature_std": np.ones(n_feat, dtype=np.float32),
+        "sequence_length": 10,
+        "horizon_minutes": 10,
+        "hidden_size": hidden,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "use_residual_skip": True,
+        "num_aux_targets": 2,
+        "platt_a": 1.0,
+        "platt_b": 0.0,
+    }, ckpt_path)
+
+    predict_fn, loaded_ckpt = load_lstm_checkpoint(ckpt_path)
+    assert loaded_ckpt["num_aux_targets"] == 2
+
+    sample = np.ones((2, 10, n_feat), dtype=np.float32) * 0.25
+    with torch.no_grad():
+        expected = ref_model(torch.tensor(sample)).numpy().astype(np.float64)
+    actual = predict_fn(sample)
+    assert actual.shape == (2,)
+    assert actual.dtype == np.float64
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
+
+def test_checkpoint_two_branch_fusion_mlp_roundtrip(tmp_path: Path) -> None:
+    """Verifies Two-Branch Fusion MLP checkpoints load and match forward outputs identically."""
+    torch = pytest.importorskip("torch")
+    nn = torch.nn
+
+    n_feat = len(FEATURE_NAMES)
+    hidden = 16
+    mlp_hidden = 12
+
+    class DummyTwoBranchLSTM(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lstm = nn.LSTM(n_feat, hidden, batch_first=True)
+            self.dropout = nn.Dropout(0.0)
+            self.fusion_mlp = nn.Sequential(
+                nn.LayerNorm(hidden + n_feat),
+                nn.Linear(hidden + n_feat, mlp_hidden),
+                nn.GELU(),
+                nn.Dropout(0.0),
+            )
+            self.head = nn.Linear(mlp_hidden, 1)
+            self.skip = nn.Linear(n_feat, 1, bias=False)
+            self.aux_head = nn.Linear(mlp_hidden, 2)
+            self.aux_skip = nn.Linear(n_feat, 2, bias=False)
+
+        def forward(self, x: Any) -> Any:
+            _, (h_n, _) = self.lstm(x)
+            last_step = x[:, -1, :]
+            rep = self.fusion_mlp(torch.cat([h_n[-1], last_step], dim=-1))
+            return (self.head(rep) + self.skip(last_step)).squeeze(-1)
+
+    torch.manual_seed(11)
+    ref_model = DummyTwoBranchLSTM()
+    ref_model.eval()
+    ckpt_path = tmp_path / "two_branch.pt"
+    torch.save({
+        "model_state_dict": ref_model.state_dict(),
+        "feature_names": list(FEATURE_NAMES),
+        "feature_mean": np.zeros(n_feat, dtype=np.float32),
+        "feature_std": np.ones(n_feat, dtype=np.float32),
+        "sequence_length": 10,
+        "horizon_minutes": 10,
+        "hidden_size": hidden,
+        "mlp_hidden_size": mlp_hidden,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "use_residual_skip": True,
+        "num_aux_targets": 2,
+        "platt_a": 1.0,
+        "platt_b": 0.0,
+    }, ckpt_path)
+
+    predict_fn, loaded_ckpt = load_lstm_checkpoint(ckpt_path)
+    assert loaded_ckpt["mlp_hidden_size"] == mlp_hidden
+
+    sample = np.ones((2, 10, n_feat), dtype=np.float32) * 0.35
+    with torch.no_grad():
+        expected = ref_model(torch.tensor(sample)).numpy().astype(np.float64)
+    actual = predict_fn(sample)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
 
 
 @pytest.mark.skipif(not RAW_FILES, reason=f"No raw JSON files in {RAW_DIR}")

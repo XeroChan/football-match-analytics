@@ -60,6 +60,7 @@ import numpy as np
 import pandas as pd
 from scipy.special import expit
 
+from src.lstm_config import load_lstm_config, resolve_project_path
 from src.lstm_data import build_minute_panel_from_frames
 from src.parser import parse_match
 from src.scraper import WhoScoredScraper, WhoScoredScraperError
@@ -137,18 +138,23 @@ def resolve_default_model_path(explicit_path: Path | str | None = None) -> Path:
     Resolves the path to the trained PyTorch ``.pt`` checkpoint.
 
     Args:
-        explicit_path: User-supplied checkpoint path. When ``None``, searches
-            ``DEFAULT_MODEL_CANDIDATES`` (``models/lstm/...`` and ``models/LSTM/...``).
+        explicit_path: User-supplied checkpoint path. When ``None``, checks ``cfg.model_path``
+            from central config, then ``DEFAULT_MODEL_CANDIDATES``, then the project-root
+            resolved ``cfg.model_path``.
 
     Returns:
         Resolved ``Path`` pointing to the checkpoint location.
     """
     if explicit_path is not None:
         return Path(explicit_path)
-    for candidate in DEFAULT_MODEL_CANDIDATES:
+
+    cfg = load_lstm_config()
+    cfg_rel_path = Path(cfg.model_path)
+    candidates = [cfg_rel_path, *DEFAULT_MODEL_CANDIDATES, resolve_project_path(cfg.model_path)]
+    for candidate in candidates:
         if candidate.exists():
             return candidate
-    return DEFAULT_MODEL_CANDIDATES[0]
+    return cfg_rel_path
 
 
 def extract_match_id_from_url(url_or_id: str) -> int:
@@ -250,8 +256,8 @@ def _select_team_window(
 def extract_latest_windows(
     raw_data: dict[str, Any],
     feature_names: Sequence[str],
-    sequence_length: int = 10,
-    horizon_minutes: int = 10,
+    sequence_length: int | None = None,
+    horizon_minutes: int | None = None,
     drop_incomplete_minute: bool = True,
 ) -> dict[str, LiveTeamWindow]:
     """
@@ -263,8 +269,9 @@ def extract_latest_windows(
     Args:
         raw_data: Raw WhoScored ``matchCentreData`` dictionary.
         feature_names: Ordered feature names stored inside the trained checkpoint.
-        sequence_length: Number of consecutive minutes ``L`` expected by the LSTM.
-        horizon_minutes: Horizon ``M`` saved in the checkpoint (passed to panel builder).
+        sequence_length: Number of consecutive minutes ``L`` expected by the LSTM (defaults
+            to central config).
+        horizon_minutes: Horizon ``M`` saved in the checkpoint (defaults to central config).
         drop_incomplete_minute: When ``True`` (recommended for live matches), ignores the
             final in-progress minute so partial event counts do not bias the prediction down.
 
@@ -275,6 +282,13 @@ def extract_latest_windows(
         ValueError: If the match has no regular-half events or fewer than ``sequence_length``
             completed minutes in the current half.
     """
+    if sequence_length is None or horizon_minutes is None:
+        cfg = load_lstm_config()
+        if sequence_length is None:
+            sequence_length = cfg.sequence_length
+        if horizon_minutes is None:
+            horizon_minutes = cfg.horizon_minutes
+
     panel = _build_live_panel(raw_data, horizon_minutes=horizon_minutes)
     current_period = int(panel["period_value"].max())
     half_panel = panel[panel["period_value"] == current_period]
@@ -292,8 +306,8 @@ def extract_latest_windows(
 def extract_all_windows(
     raw_data: dict[str, Any],
     feature_names: Sequence[str],
-    sequence_length: int = 10,
-    horizon_minutes: int = 10,
+    sequence_length: int | None = None,
+    horizon_minutes: int | None = None,
 ) -> tuple[np.ndarray, pd.DataFrame]:
     """
     Slices every valid ``sequence_length``-minute window accumulated so far in each regular half.
@@ -304,13 +318,20 @@ def extract_all_windows(
     Args:
         raw_data: Raw WhoScored ``matchCentreData`` dictionary.
         feature_names: Ordered feature names stored inside the trained checkpoint.
-        sequence_length: Number of consecutive minutes ``L`` per window.
-        horizon_minutes: Horizon ``M`` saved in the checkpoint.
+        sequence_length: Number of consecutive minutes ``L`` per window (defaults to config).
+        horizon_minutes: Horizon ``M`` saved in the checkpoint (defaults to config).
 
     Returns:
         Tuple ``(raw_x, meta_df)`` where ``raw_x`` has shape ``(N, sequence_length, F)`` and
         ``meta_df`` contains alignment metadata for every window.
     """
+    if sequence_length is None or horizon_minutes is None:
+        cfg = load_lstm_config()
+        if sequence_length is None:
+            sequence_length = cfg.sequence_length
+        if horizon_minutes is None:
+            horizon_minutes = cfg.horizon_minutes
+
     panel = _build_live_panel(raw_data, horizon_minutes=horizon_minutes)
     panel = panel.sort_values(["match_id", "team_id", "period_value", "t"]).reset_index(drop=True)
 
@@ -410,16 +431,41 @@ def _checkpoint_uses_residual_skip(ckpt: Mapping[str, Any]) -> bool:
     return False
 
 
+def _checkpoint_num_aux_targets(ckpt: Mapping[str, Any]) -> int:
+    """Detects how many auxiliary heads (0 for single-task, K for multi-task) a checkpoint has."""
+    if "num_aux_targets" in ckpt:
+        return max(0, int(ckpt["num_aux_targets"]))
+    state_dict = ckpt.get("model_state_dict")
+    if isinstance(state_dict, Mapping) and "aux_head.weight" in state_dict:
+        weight = state_dict["aux_head.weight"]
+        if hasattr(weight, "shape") and len(weight.shape) >= 1:
+            return int(weight.shape[0])
+    return 0
+
+
+def _checkpoint_mlp_hidden_size(ckpt: Mapping[str, Any]) -> int:
+    """Detects Two-Branch Fusion MLP width from checkpoint metadata or weights."""
+    if "mlp_hidden_size" in ckpt:
+        return max(0, int(ckpt["mlp_hidden_size"]))
+    state_dict = ckpt.get("model_state_dict")
+    if isinstance(state_dict, Mapping) and "fusion_mlp.1.weight" in state_dict:
+        weight = state_dict["fusion_mlp.1.weight"]
+        if hasattr(weight, "shape") and len(weight.shape) >= 1:
+            return int(weight.shape[0])
+    return 0
+
+
 def load_lstm_checkpoint(
     model_path: Path | str | None = None,
 ) -> tuple[Callable[[np.ndarray], np.ndarray], dict[str, Any]]:
     """
     Loads the trained ``GoalPredictorLSTM`` weights and metadata from a ``.pt`` checkpoint.
 
-    Automatically supports both standard LSTM checkpoints and residual-skip checkpoints
-    (containing ``use_residual_skip=True`` or ``skip.*`` parameters). PyTorch is imported
-    lazily here so feature extraction, URL parsing, ``pydoc``, and non-torch unit tests
-    work even in environments without ``torch`` installed.
+    Automatically supports standard LSTM checkpoints, residual-skip checkpoints
+    (``use_residual_skip=True`` or ``skip.*`` parameters), and multi-task checkpoints
+    (``num_aux_targets > 0`` or ``aux_head.*`` parameters). PyTorch is imported lazily here
+    so feature extraction, URL parsing, ``pydoc``, and non-torch unit tests work even in
+    environments without ``torch`` installed.
 
     Args:
         model_path: Path to the ``.pt`` checkpoint. Defaults to
@@ -459,9 +505,13 @@ def load_lstm_checkpoint(
             num_layers: int,
             dropout: float,
             use_residual_skip: bool = False,
+            num_aux_targets: int = 0,
+            mlp_hidden_size: int = 0,
         ) -> None:
             super().__init__()
             self.use_residual_skip = use_residual_skip
+            self.num_aux_targets = num_aux_targets
+            self.mlp_hidden_size = mlp_hidden_size
             self.lstm = nn.LSTM(
                 input_size=num_features,
                 hidden_size=hidden_size,
@@ -470,14 +520,39 @@ def load_lstm_checkpoint(
                 dropout=dropout if num_layers > 1 else 0.0,
             )
             self.dropout = nn.Dropout(dropout)
-            self.head = nn.Linear(hidden_size, 1)
+            self.fusion_mlp = (
+                nn.Sequential(
+                    nn.LayerNorm(hidden_size + num_features),
+                    nn.Linear(hidden_size + num_features, mlp_hidden_size),
+                    nn.GELU(),
+                    nn.Dropout(dropout),
+                )
+                if mlp_hidden_size > 0
+                else None
+            )
+            head_in = mlp_hidden_size if mlp_hidden_size > 0 else hidden_size
+            self.head = nn.Linear(head_in, 1)
             self.skip = nn.Linear(num_features, 1, bias=False) if use_residual_skip else None
+            self.aux_head = (
+                nn.Linear(head_in, num_aux_targets) if num_aux_targets > 0 else None
+            )
+            self.aux_skip = (
+                nn.Linear(num_features, num_aux_targets, bias=False)
+                if (use_residual_skip and num_aux_targets > 0)
+                else None
+            )
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             _, (h_n, _) = self.lstm(x)
-            logits = self.head(self.dropout(h_n[-1]))
+            last_step = x[:, -1, :]
+            rep = (
+                self.fusion_mlp(torch.cat([h_n[-1], last_step], dim=-1))
+                if self.fusion_mlp is not None
+                else self.dropout(h_n[-1])
+            )
+            logits = self.head(rep)
             if self.skip is not None:
-                logits = logits + self.skip(x[:, -1, :])
+                logits = logits + self.skip(last_step)
             return logits.squeeze(-1)
 
     ckpt: dict[str, Any] = torch.load(resolved, map_location="cpu", weights_only=False)
@@ -487,6 +562,8 @@ def load_lstm_checkpoint(
         num_layers=int(ckpt["num_layers"]),
         dropout=float(ckpt["dropout"]),
         use_residual_skip=_checkpoint_uses_residual_skip(ckpt),
+        num_aux_targets=_checkpoint_num_aux_targets(ckpt),
+        mlp_hidden_size=_checkpoint_mlp_hidden_size(ckpt),
     )
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()

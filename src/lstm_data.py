@@ -473,7 +473,7 @@ def load_match_tables(
     return con
 
 
-def add_future_goal_labels(panel: pd.DataFrame, horizon_minutes: int = 5) -> pd.DataFrame:
+def add_future_goal_labels(panel: pd.DataFrame, horizon_minutes: int = 10) -> pd.DataFrame:
     """
     Adds binary target ``goal_next_m`` and boundary flag ``has_full_horizon`` to a minute panel.
 
@@ -523,7 +523,7 @@ def add_future_goal_labels(panel: pd.DataFrame, horizon_minutes: int = 5) -> pd.
 
 def build_minute_panel(
     con: duckdb.DuckDBPyConnection,
-    horizon_minutes: int = 5,
+    horizon_minutes: int = 10,
 ) -> pd.DataFrame:
     """
     Computes the minute-by-minute causal feature panel and future-goal labels from DuckDB tables.
@@ -547,7 +547,7 @@ def build_minute_panel_from_frames(
     events_df: pd.DataFrame,
     team_stats_df: pd.DataFrame,
     metadata_df: pd.DataFrame,
-    horizon_minutes: int = 5,
+    horizon_minutes: int = 10,
 ) -> pd.DataFrame:
     """
     Convenience wrapper that builds the causal minute panel from in-memory pandas DataFrames.
@@ -784,7 +784,7 @@ def split_and_scale(
 def prepare_lstm_dataset(
     data_dir: Path | str = "output",
     sequence_length: int = 10,
-    horizon_minutes: int = 5,
+    horizon_minutes: int = 10,
     use_all_matches: bool = True,
     val_ratio: float = 0.15,
     test_ratio: float = 0.15,
@@ -943,8 +943,8 @@ def _parse_cli_args() -> argparse.Namespace:
     cli.add_argument(
         "--horizon",
         type=int,
-        default=5,
-        help="Future prediction horizon M in minutes (default: 5).",
+        default=10,
+        help="Future prediction horizon M in minutes (default: 10).",
     )
     cli.add_argument(
         "--combined-only",

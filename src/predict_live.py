@@ -251,7 +251,7 @@ def extract_latest_windows(
     raw_data: dict[str, Any],
     feature_names: Sequence[str],
     sequence_length: int = 10,
-    horizon_minutes: int = 5,
+    horizon_minutes: int = 10,
     drop_incomplete_minute: bool = True,
 ) -> dict[str, LiveTeamWindow]:
     """
@@ -293,7 +293,7 @@ def extract_all_windows(
     raw_data: dict[str, Any],
     feature_names: Sequence[str],
     sequence_length: int = 10,
-    horizon_minutes: int = 5,
+    horizon_minutes: int = 10,
 ) -> tuple[np.ndarray, pd.DataFrame]:
     """
     Slices every valid ``sequence_length``-minute window accumulated so far in each regular half.

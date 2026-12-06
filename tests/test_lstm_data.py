@@ -15,9 +15,12 @@ import pandas as pd
 import pytest
 
 from src.lstm_data import (
+    AUX_TARGET_NAMES,
     FEATURE_NAMES,
+    HIGH_XG_THRESHOLD,
     build_minute_panel_from_frames,
     build_sequences,
+    build_sequences_with_aux,
     load_dataset_bundle,
     save_dataset_bundle,
     split_and_scale,
@@ -377,3 +380,155 @@ def test_save_and_load_dataset_bundle_roundtrip(tmp_path: Path) -> None:
         np.testing.assert_array_equal(actual.x, expected.x)
         np.testing.assert_array_equal(actual.y, expected.y)
         pd.testing.assert_frame_equal(actual.meta, expected.meta)
+
+
+def test_auxiliary_targets_causal_and_roundtrip(tmp_path: Path) -> None:
+    """
+    Verifies ``shot_in_box_next_m`` and ``high_xg_next_m`` only look strictly ahead
+    in ``(t, t + M]`` within the same half and round-trip through ``save_dataset_bundle``.
+    """
+    events_rows = []
+    meta_rows = []
+    for mid in range(1, 7):
+        home_id, away_id = mid * 10 + 1, mid * 10 + 2
+        meta_rows.append(_make_metadata(mid, home_id, away_id).iloc[0].to_dict())
+        events_rows.extend([
+            _make_event(match_id=mid, period_value=1, team_id=home_id, expanded_minute=0),
+            # Penalty / big box shot at minute 16 -> high xG (>= 0.15) & shot in box for (11..15).
+            _make_event(
+                match_id=mid,
+                period_value=1,
+                team_id=home_id,
+                expanded_minute=16,
+                is_shot=True,
+                is_penalty=True,
+                x=88.0,
+                y=50.0,
+            ),
+            _make_event(match_id=mid, period_value=1, team_id=away_id, expanded_minute=25),
+            # Early Period 2 box shot at min 47 must NOT leak into Period 1.
+            _make_event(match_id=mid, period_value=2, team_id=home_id, expanded_minute=46),
+            _make_event(
+                match_id=mid,
+                period_value=2,
+                team_id=home_id,
+                expanded_minute=47,
+                is_shot=True,
+                is_big_chance=True,
+                x=90.0,
+                y=50.0,
+            ),
+            _make_event(match_id=mid, period_value=2, team_id=away_id, expanded_minute=60),
+        ])
+
+    panel = build_minute_panel_from_frames(
+        pd.DataFrame(events_rows),
+        _empty_team_stats(),
+        pd.DataFrame(meta_rows),
+        horizon_minutes=5,
+    )
+    m1_p1 = panel[
+        (panel["match_id"] == 1) & (panel["team_id"] == 11) & (panel["period_value"] == 1)
+    ].set_index("t")
+    # Minute 16 penalty shot must trigger minutes 11..15, NOT 10 and NOT 16 itself.
+    assert m1_p1.loc[10, "shot_in_box_next_m"] == 0
+    assert (m1_p1.loc[11:15, "shot_in_box_next_m"] == 1).all()
+    assert (m1_p1.loc[11:15, "high_xg_next_m"] == 1).all()
+    assert m1_p1.loc[16, "shot_in_box_next_m"] == 0
+    assert HIGH_XG_THRESHOLD == pytest.approx(0.15)
+
+    x, y, y_aux, meta = build_sequences_with_aux(panel, sequence_length=5)
+    assert y_aux.shape == (len(y), len(AUX_TARGET_NAMES))
+    assert y_aux.dtype == np.float32
+
+    bundle = split_and_scale(
+        x, y, meta, val_ratio=0.17, test_ratio=0.17, seed=42,
+        y_aux=y_aux, aux_target_names=AUX_TARGET_NAMES,
+    )
+    bundle.horizon_minutes = 5
+    archive_path = save_dataset_bundle(bundle, tmp_path / "aux_bundle.npz")
+    loaded = load_dataset_bundle(archive_path)
+
+    assert loaded.aux_target_names == AUX_TARGET_NAMES
+    for expected, actual in (
+        (bundle.train, loaded.train),
+        (bundle.val, loaded.val),
+        (bundle.test, loaded.test),
+    ):
+        assert actual.y_aux is not None and expected.y_aux is not None
+        np.testing.assert_array_equal(actual.y_aux, expected.y_aux)
+
+
+def test_prematch_elo_features_and_neutral_imputation() -> None:
+    """Elo features reflect home/away perspective and impute 0.0 safely when missing or NaN."""
+    events_df = pd.DataFrame([
+        _make_event(match_id=1, expanded_minute=0, team_id=100),
+        _make_event(match_id=1, expanded_minute=10, team_id=200),
+        _make_event(match_id=2, expanded_minute=0, team_id=300),
+        _make_event(match_id=2, expanded_minute=10, team_id=400),
+    ])
+    meta_df = pd.concat(
+        [
+            _make_metadata(match_id=1, home_id=100, away_id=200),
+            _make_metadata(match_id=2, home_id=300, away_id=400),
+        ],
+        ignore_index=True,
+    )
+    match_elo_df = pd.DataFrame([
+        {
+            "match_id": 1,
+            "home_elo": 1900.0,
+            "away_elo": 1700.0,
+            "home_golo": 1.2,
+            "away_golo": 0.4,
+            "has_both_elo": True,
+        },
+        {
+            "match_id": 2,
+            "home_elo": float("nan"),
+            "away_elo": 1500.0,
+            "home_golo": float("nan"),
+            "away_golo": 0.1,
+            "has_both_elo": False,
+        },
+    ])
+
+    panel = build_minute_panel_from_frames(
+        events_df,
+        _empty_team_stats(),
+        meta_df,
+        horizon_minutes=5,
+        match_elo_df=match_elo_df,
+    )
+    assert list(FEATURE_NAMES[-4:]) == ["elo_diff", "team_elo_norm", "golo_diff", "has_elo"]
+
+    m1_home = panel[(panel["match_id"] == 1) & (panel["team_id"] == 100)]
+    m1_away = panel[(panel["match_id"] == 1) & (panel["team_id"] == 200)]
+    assert np.allclose(m1_home["elo_diff"], 200.0)
+    assert np.allclose(m1_home["team_elo_norm"], 2.0)
+    assert np.allclose(m1_home["golo_diff"], 0.8)
+    assert np.allclose(m1_home["has_elo"], 1.0)
+    assert np.allclose(m1_away["elo_diff"], -200.0)
+    assert np.allclose(m1_away["team_elo_norm"], 1.0)
+    assert np.allclose(m1_away["golo_diff"], -0.8)
+    assert np.allclose(m1_away["has_elo"], 1.0)
+
+    for tid in (300, 400):
+        m2_rows = panel[(panel["match_id"] == 2) & (panel["team_id"] == tid)]
+        for col in ("elo_diff", "team_elo_norm", "golo_diff", "has_elo"):
+            assert not m2_rows[col].isna().any()
+            assert np.allclose(m2_rows[col], 0.0)
+
+    # Also verify missing match_elo table defaults cleanly to neutral zeros with zero NaNs.
+    panel_no_elo = build_minute_panel_from_frames(
+        events_df,
+        _empty_team_stats(),
+        meta_df,
+        horizon_minutes=5,
+        match_elo_df=None,
+    )
+    for col in ("elo_diff", "team_elo_norm", "golo_diff", "has_elo"):
+        assert not panel_no_elo[col].isna().any()
+        assert np.allclose(panel_no_elo[col], 0.0)
+
+    assert len(FEATURE_NAMES) == 24

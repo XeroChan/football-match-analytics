@@ -150,29 +150,7 @@ class LSTMDatasetBundle:
 # Static SQL templates (parameterized with `?` — never f-string interpolated)
 # ---------------------------------------------------------------------------
 
-_CREATE_PER_MATCH_EVENTS_SQL = """
-CREATE OR REPLACE TABLE events AS
-SELECT
-    match_id, period_value, team_id, expanded_minute, event_type, outcome_type,
-    is_touch, is_shot, is_goal, is_own_goal, is_big_chance, is_key_pass,
-    is_penalty, is_red_card, is_second_yellow_card, body_part,
-    x, y, end_x, end_y
-FROM read_csv_auto(?, union_by_name=True, ignore_errors=False)
-"""
-
-_CREATE_PER_MATCH_TEAM_STATS_SQL = """
-CREATE OR REPLACE TABLE team_stats AS
-SELECT match_id, team_id, stat_name, minute, value
-FROM read_csv_auto(?, union_by_name=True, ignore_errors=False)
-"""
-
-_CREATE_PER_MATCH_METADATA_SQL = """
-CREATE OR REPLACE TABLE metadata AS
-SELECT match_id, home_team_id, away_team_id, home_team_name, away_team_name
-FROM read_csv_auto(?, union_by_name=True, ignore_errors=False)
-"""
-
-_CREATE_COMBINED_TABLE_TEMPLATE = {
+_CREATE_TABLE_SQL: dict[str, str] = {
     "events": """
         CREATE OR REPLACE TABLE events AS
         SELECT
@@ -180,17 +158,17 @@ _CREATE_COMBINED_TABLE_TEMPLATE = {
             is_touch, is_shot, is_goal, is_own_goal, is_big_chance, is_key_pass,
             is_penalty, is_red_card, is_second_yellow_card, body_part,
             x, y, end_x, end_y
-        FROM read_csv_auto(?, header=True)
+        FROM read_csv_auto(?, header=True, union_by_name=True, ignore_errors=False)
     """,
     "team_stats": """
         CREATE OR REPLACE TABLE team_stats AS
         SELECT match_id, team_id, stat_name, minute, value
-        FROM read_csv_auto(?, header=True)
+        FROM read_csv_auto(?, header=True, union_by_name=True, ignore_errors=False)
     """,
     "metadata": """
         CREATE OR REPLACE TABLE metadata AS
         SELECT match_id, home_team_id, away_team_id, home_team_name, away_team_name
-        FROM read_csv_auto(?, header=True)
+        FROM read_csv_auto(?, header=True, union_by_name=True, ignore_errors=False)
     """,
 }
 
@@ -208,13 +186,36 @@ CREATE OR REPLACE TABLE match_elo (
 _CREATE_MATCH_ELO_FROM_CSV_SQL = """
 CREATE OR REPLACE TABLE match_elo AS
 SELECT
-    CAST(match_id AS BIGINT) AS match_id,
+    match_id::BIGINT AS match_id,
     TRY_CAST(home_elo AS DOUBLE) AS home_elo,
     TRY_CAST(away_elo AS DOUBLE) AS away_elo,
     TRY_CAST(home_golo AS DOUBLE) AS home_golo,
     TRY_CAST(away_golo AS DOUBLE) AS away_golo,
-    CAST(COALESCE(has_both_elo, FALSE) AS BOOLEAN) AS has_both_elo
+    COALESCE(has_both_elo::BOOLEAN, FALSE) AS has_both_elo
 FROM read_csv_auto(?, header=True)
+"""
+
+_PANEL_MACROS_SQL = """
+CREATE OR REPLACE TEMP MACRO in_box(px, py) AS
+    (px >= 83.0 AND py BETWEEN 21.0 AND 79.0);
+
+CREATE OR REPLACE TEMP MACRO safe_share(a, b) AS
+    (COALESCE(a::DOUBLE / NULLIF((a + b)::DOUBLE, 0.0), 0.5)::DOUBLE);
+
+CREATE OR REPLACE TEMP MACRO shot_xg(px, py, is_big_chance, is_penalty, body_part) AS (
+    CASE
+        WHEN is_penalty THEN 0.76
+        ELSE 1.0 / (1.0 + EXP(-(
+            -0.6
+            - 0.12 * SQRT(
+                POWER((100.0 - COALESCE(px, 85.0)) * 1.05, 2)
+                + POWER((50.0 - COALESCE(py, 50.0)) * 0.68, 2)
+            )
+            + 1.4 * is_big_chance::INT
+            - 0.6 * IF(body_part = 'Head', 1, 0)
+        )))
+    END
+);
 """
 
 # Important data nuances handled inside _PANEL_SQL:
@@ -226,278 +227,142 @@ FROM read_csv_auto(?, header=True)
 # 4. Own goals (`is_own_goal = TRUE`) are credited to `opp_team_id` so the
 #    scoring beneficiary gets both the future goal target and `score_diff` +1.
 _PANEL_SQL = """
-WITH half_bounds AS (
+WITH regular_events AS (
     SELECT
-        CAST(match_id AS BIGINT) AS match_id,
-        CAST(period_value AS INT) AS period_value,
-        MIN(CAST(expanded_minute AS INT)) AS min_t,
-        MAX(CAST(expanded_minute AS INT)) AS max_t
+        match_id::BIGINT AS match_id,
+        period_value::INT AS period_value,
+        team_id::BIGINT AS team_id,
+        expanded_minute::INT AS t,
+        event_type,
+        outcome_type,
+        body_part,
+        COLUMNS(['x', 'y', 'end_x', 'end_y'])::DOUBLE,
+        COALESCE(
+            COLUMNS([
+                'is_touch', 'is_shot', 'is_goal', 'is_own_goal',
+                'is_big_chance', 'is_key_pass', 'is_penalty'
+            ])::BOOLEAN,
+            FALSE
+        ),
+        COALESCE(is_red_card::BOOLEAN, FALSE)
+            OR COALESCE(is_second_yellow_card::BOOLEAN, FALSE) AS is_red
     FROM events
-    WHERE CAST(period_value AS INT) IN (1, 2) AND expanded_minute IS NOT NULL
-    GROUP BY 1, 2
+    WHERE period_value::INT IN (1, 2) AND expanded_minute IS NOT NULL
+),
+half_bounds AS (
+    SELECT
+        match_id,
+        period_value,
+        MIN(t) AS min_t,
+        MAX(t) AS max_t
+    FROM regular_events
+    GROUP BY ALL
 ),
 teams AS (
     SELECT
-        CAST(m.match_id AS BIGINT) AS match_id,
-        CAST(m.home_team_id AS BIGINT) AS team_id,
-        CAST(m.away_team_id AS BIGINT) AS opp_team_id,
-        CAST(m.home_team_name AS VARCHAR) AS team_name,
-        CAST(m.away_team_name AS VARCHAR) AS opp_team_name,
-        1.0 AS is_home,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-            THEN CAST(e.home_elo AS DOUBLE) - CAST(e.away_elo AS DOUBLE)
-            ELSE 0.0
-        END AS elo_diff,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-            THEN (CAST(e.home_elo AS DOUBLE) - 1500.0) / 200.0
-            ELSE 0.0
-        END AS team_elo_norm,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-                 AND e.home_golo IS NOT NULL
-                 AND e.away_golo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_golo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_golo AS DOUBLE))
-            THEN CAST(e.home_golo AS DOUBLE) - CAST(e.away_golo AS DOUBLE)
-            ELSE 0.0
-        END AS golo_diff,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-            THEN 1.0
-            ELSE 0.0
-        END AS has_elo
+        m.match_id::BIGINT AS match_id,
+        IF(s.h, m.home_team_id, m.away_team_id)::BIGINT AS team_id,
+        IF(s.h, m.away_team_id, m.home_team_id)::BIGINT AS opp_team_id,
+        IF(s.h, m.home_team_name, m.away_team_name)::VARCHAR AS team_name,
+        IF(s.h, m.away_team_name, m.home_team_name)::VARCHAR AS opp_team_name,
+        IF(s.h, 1.0, 0.0)::DOUBLE AS is_home,
+        TRY_CAST(IF(s.h, e.home_elo, e.away_elo) AS DOUBLE) AS own_elo,
+        TRY_CAST(IF(s.h, e.away_elo, e.home_elo) AS DOUBLE) AS opp_elo,
+        TRY_CAST(IF(s.h, e.home_golo, e.away_golo) AS DOUBLE) AS own_golo,
+        TRY_CAST(IF(s.h, e.away_golo, e.home_golo) AS DOUBLE) AS opp_golo,
+        COALESCE(
+            e.has_both_elo::BOOLEAN AND ISFINITE(own_elo) AND ISFINITE(opp_elo),
+            FALSE
+        ) AS elo_ok,
+        COALESCE(elo_ok AND ISFINITE(own_golo) AND ISFINITE(opp_golo), FALSE) AS golo_ok,
+        IF(elo_ok, own_elo - opp_elo, 0.0)::DOUBLE AS elo_diff,
+        IF(elo_ok, (own_elo - 1500.0) / 200.0, 0.0)::DOUBLE AS team_elo_norm,
+        IF(golo_ok, own_golo - opp_golo, 0.0)::DOUBLE AS golo_diff,
+        IF(elo_ok, 1.0, 0.0)::DOUBLE AS has_elo
     FROM metadata m
+    CROSS JOIN (VALUES (TRUE), (FALSE)) AS s(h)
     LEFT JOIN match_elo e
-        ON CAST(m.match_id AS BIGINT) = CAST(e.match_id AS BIGINT)
-    UNION ALL
-    SELECT
-        CAST(m.match_id AS BIGINT) AS match_id,
-        CAST(m.away_team_id AS BIGINT) AS team_id,
-        CAST(m.home_team_id AS BIGINT) AS opp_team_id,
-        CAST(m.away_team_name AS VARCHAR) AS team_name,
-        CAST(m.home_team_name AS VARCHAR) AS opp_team_name,
-        0.0 AS is_home,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-            THEN CAST(e.away_elo AS DOUBLE) - CAST(e.home_elo AS DOUBLE)
-            ELSE 0.0
-        END AS elo_diff,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-            THEN (CAST(e.away_elo AS DOUBLE) - 1500.0) / 200.0
-            ELSE 0.0
-        END AS team_elo_norm,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-                 AND e.home_golo IS NOT NULL
-                 AND e.away_golo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_golo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_golo AS DOUBLE))
-            THEN CAST(e.away_golo AS DOUBLE) - CAST(e.home_golo AS DOUBLE)
-            ELSE 0.0
-        END AS golo_diff,
-        CASE
-            WHEN COALESCE(CAST(e.has_both_elo AS BOOLEAN), FALSE)
-                 AND e.home_elo IS NOT NULL
-                 AND e.away_elo IS NOT NULL
-                 AND ISFINITE(CAST(e.home_elo AS DOUBLE))
-                 AND ISFINITE(CAST(e.away_elo AS DOUBLE))
-            THEN 1.0
-            ELSE 0.0
-        END AS has_elo
-    FROM metadata m
-    LEFT JOIN match_elo e
-        ON CAST(m.match_id AS BIGINT) = CAST(e.match_id AS BIGINT)
+        ON m.match_id::BIGINT = e.match_id::BIGINT
 ),
 grid AS (
     SELECT
-        hb.match_id,
         hb.period_value,
-        tm.team_id,
-        tm.opp_team_id,
-        tm.team_name,
-        tm.opp_team_name,
-        tm.is_home,
-        tm.elo_diff,
-        tm.team_elo_norm,
-        tm.golo_diff,
-        tm.has_elo,
+        tm.* EXCLUDE (own_elo, opp_elo, own_golo, opp_golo, elo_ok, golo_ok),
         gs.t
     FROM half_bounds hb
-    JOIN teams tm
-        ON hb.match_id = tm.match_id
+    JOIN teams tm USING (match_id)
     CROSS JOIN LATERAL generate_series(hb.min_t, hb.max_t) AS gs(t)
-),
-ev_goals AS (
-    SELECT
-        CAST(e.match_id AS BIGINT) AS match_id,
-        CAST(e.period_value AS INT) AS period_value,
-        CASE
-            WHEN COALESCE(CAST(e.is_own_goal AS BOOLEAN), FALSE) THEN tm.opp_team_id
-            ELSE CAST(e.team_id AS BIGINT)
-        END AS scoring_team_id,
-        CAST(e.expanded_minute AS INT) AS t,
-        COUNT(*) AS goals_scored
-    FROM events e
-    JOIN teams tm
-        ON CAST(e.match_id AS BIGINT) = tm.match_id
-       AND CAST(e.team_id AS BIGINT) = tm.team_id
-    WHERE COALESCE(CAST(e.is_goal AS BOOLEAN), FALSE)
-      AND CAST(e.period_value AS INT) IN (1, 2)
-      AND e.expanded_minute IS NOT NULL
-    GROUP BY 1, 2, 3, 4
 ),
 ev_min AS (
     SELECT
-        CAST(match_id AS BIGINT) AS match_id,
-        CAST(period_value AS INT) AS period_value,
-        CAST(team_id AS BIGINT) AS team_id,
-        CAST(expanded_minute AS INT) AS t,
-        AVG(CAST(x AS DOUBLE)) AS ev_avg_x,
-        SUM(CASE
-            WHEN COALESCE(CAST(is_touch AS BOOLEAN), FALSE)
-             AND x >= 83.0 AND y BETWEEN 21.0 AND 79.0 THEN 1 ELSE 0
-        END) AS box_touches,
-        SUM(CASE
-            WHEN end_x >= 83.0 AND end_y BETWEEN 21.0 AND 79.0 THEN 1 ELSE 0
-        END) AS box_entries,
-        SUM(CASE
-            WHEN COALESCE(CAST(is_touch AS BOOLEAN), FALSE) AND x >= 66.0 THEN 1 ELSE 0
-        END) AS final_third_touches,
-        SUM(CASE
-            WHEN event_type = 'Pass' AND outcome_type = 'Successful' AND end_x >= 66.0
-            THEN 1 ELSE 0
-        END) AS passes_final_third_acc,
-        SUM(CASE
-            WHEN COALESCE(CAST(is_shot AS BOOLEAN), FALSE)
-             AND x >= 83.0 AND y BETWEEN 21.0 AND 79.0 THEN 1 ELSE 0
-        END) AS shots_in_box,
-        SUM(CASE
-            WHEN COALESCE(CAST(is_shot AS BOOLEAN), FALSE) THEN
-                CASE
-                    WHEN COALESCE(CAST(is_penalty AS BOOLEAN), FALSE) THEN 0.76
-                    ELSE 1.0 / (
-                        1.0 + EXP(-(
-                            -0.6
-                            - 0.12 * SQRT(
-                                POWER((100.0 - COALESCE(CAST(x AS DOUBLE), 85.0)) * 1.05, 2)
-                                + POWER((50.0 - COALESCE(CAST(y AS DOUBLE), 50.0)) * 0.68, 2)
-                            )
-                            + 1.4 * CAST(COALESCE(CAST(is_big_chance AS BOOLEAN), FALSE) AS INT)
-                            - 0.6 * CASE WHEN body_part = 'Head' THEN 1 ELSE 0 END
-                        ))
-                    )
-                END
-            ELSE 0.0
-        END) AS xg_proxy,
-        SUM(CAST(COALESCE(CAST(is_key_pass AS BOOLEAN), FALSE) AS INT)) AS key_passes,
-        SUM(CASE
-            WHEN event_type = 'BallRecovery' AND x >= 60.0 THEN 1 ELSE 0
-        END) AS high_recoveries,
-        SUM(CASE
-            WHEN (
+        match_id,
+        period_value,
+        team_id,
+        t,
+        AVG(x) AS ev_avg_x,
+        COUNT(*) FILTER (WHERE is_touch AND in_box(x, y)) AS box_touches,
+        COUNT(*) FILTER (WHERE in_box(end_x, end_y)) AS box_entries,
+        COUNT(*) FILTER (WHERE is_touch AND x >= 66.0) AS final_third_touches,
+        COUNT(*) FILTER (
+            WHERE event_type = 'Pass' AND outcome_type = 'Successful' AND end_x >= 66.0
+        ) AS passes_final_third_acc,
+        COUNT(*) FILTER (WHERE is_shot AND in_box(x, y)) AS shots_in_box,
+        COALESCE(
+            SUM(shot_xg(x, y, is_big_chance, is_penalty, body_part)) FILTER (WHERE is_shot),
+            0.0
+        ) AS xg_proxy,
+        COUNT(*) FILTER (WHERE is_key_pass) AS key_passes,
+        COUNT(*) FILTER (WHERE event_type = 'BallRecovery' AND x >= 60.0) AS high_recoveries,
+        COUNT(*) FILTER (
+            WHERE (
                 (event_type = 'Pass' AND outcome_type = 'Unsuccessful')
                 OR event_type = 'Dispossessed'
-            ) AND x <= 35.0 THEN 1 ELSE 0
-        END) AS own_third_turnovers,
-        SUM(CASE
-            WHEN COALESCE(CAST(is_red_card AS BOOLEAN), FALSE)
-              OR COALESCE(CAST(is_second_yellow_card AS BOOLEAN), FALSE) THEN 1 ELSE 0
-        END) AS red_cards
-    FROM events
-    WHERE CAST(period_value AS INT) IN (1, 2) AND expanded_minute IS NOT NULL
-    GROUP BY 1, 2, 3, 4
+            ) AND x <= 35.0
+        ) AS own_third_turnovers,
+        COUNT(*) FILTER (WHERE is_red) AS red_cards,
+        COUNT(*) FILTER (WHERE is_goal AND NOT is_own_goal) AS own_goals_for,
+        COUNT(*) FILTER (WHERE is_goal AND is_own_goal) AS own_goals_conceded
+    FROM regular_events
+    GROUP BY ALL
 ),
 ts_min AS (
     SELECT
-        CAST(match_id AS BIGINT) AS match_id,
-        CAST(team_id AS BIGINT) AS team_id,
-        CAST(minute AS INT) AS t,
-        COALESCE(MAX(CASE WHEN stat_name = 'possession' THEN CAST(value AS DOUBLE) END), 0.0)
-            AS poss_cnt,
-        COALESCE(MAX(CASE WHEN stat_name = 'clearances' THEN CAST(value AS DOUBLE) END), 0.0)
-            AS clearances
+        match_id::BIGINT AS match_id,
+        team_id::BIGINT AS team_id,
+        minute::INT AS t,
+        COALESCE(MAX(value::DOUBLE) FILTER (WHERE stat_name = 'possession'), 0.0) AS poss_cnt,
+        COALESCE(MAX(value::DOUBLE) FILTER (WHERE stat_name = 'clearances'), 0.0) AS clearances
     FROM team_stats
     WHERE stat_name IN ('possession', 'clearances') AND minute IS NOT NULL
-    GROUP BY 1, 2, 3
+    GROUP BY ALL
 ),
 team_cum AS (
     SELECT
-        g.match_id,
-        g.period_value,
-        g.team_id,
-        g.opp_team_id,
-        g.team_name,
-        g.opp_team_name,
-        g.is_home,
-        g.elo_diff,
-        g.team_elo_norm,
-        g.golo_diff,
-        g.has_elo,
-        g.t,
-        CAST(COALESCE(eg.goals_scored, 0) AS INT) AS goals_scored,
-        CAST(COALESCE(ev.box_touches, 0) AS DOUBLE) AS box_touches,
-        CAST(COALESCE(ev.box_entries, 0) AS DOUBLE) AS box_entries,
-        CAST(COALESCE(ev.final_third_touches, 0) AS DOUBLE) AS final_third_touches,
-        CAST(COALESCE(ev.passes_final_third_acc, 0) AS DOUBLE) AS passes_final_third_acc,
-        CAST(COALESCE(ev.shots_in_box, 0) AS DOUBLE) AS shots_in_box,
-        CAST(COALESCE(ev.xg_proxy, 0.0) AS DOUBLE) AS xg_proxy,
-        CAST(COALESCE(ev.key_passes, 0) AS DOUBLE) AS key_passes,
-        CAST(COALESCE(ev.high_recoveries, 0) AS DOUBLE) AS high_recoveries,
-        CAST(COALESCE(ev.own_third_turnovers, 0) AS DOUBLE) AS own_third_turnovers,
-        SUM(COALESCE(ev.box_touches, 0)) OVER wm AS box_touches_cum,
-        SUM(COALESCE(ev.box_entries, 0)) OVER wm AS box_entries_cum,
-        SUM(COALESCE(ev.passes_final_third_acc, 0)) OVER wm AS passes_f3_acc_cum,
+        g.*,
+        GREATEST(g.t::DOUBLE + 1.0, 1.0) AS elapsed_mins,
+        COALESCE(ev.own_goals_for, 0)::INT AS own_goals_for,
+        COALESCE(ev.own_goals_conceded, 0)::INT AS own_goals_conceded,
+        COALESCE(ev.box_touches, 0)::DOUBLE AS box_touches,
+        COALESCE(ev.box_entries, 0)::DOUBLE AS box_entries,
+        COALESCE(ev.final_third_touches, 0)::DOUBLE AS final_third_touches,
+        COALESCE(ev.passes_final_third_acc, 0)::DOUBLE AS passes_final_third_acc,
+        COALESCE(ev.shots_in_box, 0)::DOUBLE AS shots_in_box,
+        COALESCE(ev.xg_proxy, 0.0)::DOUBLE AS xg_proxy,
+        COALESCE(ev.key_passes, 0)::DOUBLE AS key_passes,
+        COALESCE(ev.high_recoveries, 0)::DOUBLE AS high_recoveries,
+        COALESCE(ev.own_third_turnovers, 0)::DOUBLE AS own_third_turnovers,
+        SUM(COALESCE(ev.box_touches, 0)::DOUBLE) OVER wm AS box_touches_cum,
+        SUM(COALESCE(ev.box_entries, 0)::DOUBLE) OVER wm AS box_entries_cum,
+        SUM(COALESCE(ev.passes_final_third_acc, 0)::DOUBLE) OVER wm AS passes_f3_acc_cum,
         SUM(COALESCE(ts.poss_cnt, 0.0)) OVER wm AS poss_cum,
         SUM(COALESCE(ts.clearances, 0.0)) OVER wm AS clearances_cum,
-        COALESCE(AVG(ev.ev_avg_x) OVER wm, 50.0) AS avg_x_cum,
-        SUM(COALESCE(eg.goals_scored, 0)) OVER wm AS goals_for_cum,
+        COALESCE(AVG(ev.ev_avg_x) OVER wm, 50.0)::DOUBLE AS avg_x_cum,
+        SUM(COALESCE(ev.own_goals_for, 0)) OVER wm AS own_goals_for_cum,
+        SUM(COALESCE(ev.own_goals_conceded, 0)) OVER wm AS own_goals_conceded_cum,
         SUM(COALESCE(ev.red_cards, 0)) OVER wm AS red_cards_cum
     FROM grid g
-    LEFT JOIN ev_goals eg
-        ON g.match_id = eg.match_id
-       AND g.period_value = eg.period_value
-       AND g.team_id = eg.scoring_team_id
-       AND g.t = eg.t
-    LEFT JOIN ev_min ev
-        ON g.match_id = ev.match_id
-       AND g.period_value = ev.period_value
-       AND g.team_id = ev.team_id
-       AND g.t = ev.t
-    LEFT JOIN ts_min ts
-        ON g.match_id = ts.match_id
-       AND g.team_id = ts.team_id
-       AND g.t = ts.t
+    LEFT JOIN ev_min ev USING (match_id, period_value, team_id, t)
+    LEFT JOIN ts_min ts USING (match_id, team_id, t)
     WINDOW wm AS (
         PARTITION BY g.match_id, g.team_id
         ORDER BY g.period_value, g.t
@@ -511,7 +376,7 @@ SELECT
     me.team_name,
     me.opp_team_name,
     me.t,
-    me.goals_scored,
+    (me.own_goals_for + opp.own_goals_conceded)::INT AS goals_scored,
     -- Minute-t dynamic activity (10 features)
     me.box_touches,
     opp.box_touches AS opp_box_touches,
@@ -524,26 +389,19 @@ SELECT
     me.high_recoveries,
     opp.own_third_turnovers AS opp_own_third_turnovers,
     -- Match-to-date running dominance (6 features)
-    me.box_touches_cum / GREATEST(me.t + 1.0, 1.0) AS box_touches_rate,
-    (me.box_entries_cum - opp.box_entries_cum) / GREATEST(me.t + 1.0, 1.0)
-        AS box_entries_diff_rate,
-    CASE
-        WHEN (me.poss_cum + opp.poss_cum) > 0.0
-        THEN me.poss_cum / (me.poss_cum + opp.poss_cum)
-        ELSE 0.5
-    END AS poss_share_cum,
-    CASE
-        WHEN (me.passes_f3_acc_cum + opp.passes_f3_acc_cum) > 0.0
-        THEN me.passes_f3_acc_cum / (me.passes_f3_acc_cum + opp.passes_f3_acc_cum)
-        ELSE 0.5
-    END AS field_tilt_cum,
+    me.box_touches_cum / me.elapsed_mins AS box_touches_rate,
+    (me.box_entries_cum - opp.box_entries_cum) / me.elapsed_mins AS box_entries_diff_rate,
+    safe_share(me.poss_cum, opp.poss_cum) AS poss_share_cum,
+    safe_share(me.passes_f3_acc_cum, opp.passes_f3_acc_cum) AS field_tilt_cum,
     me.avg_x_cum - opp.avg_x_cum AS avg_x_diff_cum,
-    (opp.clearances_cum - me.clearances_cum) / GREATEST(me.t + 1.0, 1.0)
-        AS clearances_diff_rate,
+    (opp.clearances_cum - me.clearances_cum) / me.elapsed_mins AS clearances_diff_rate,
     -- Live game state & clock (4 features)
-    CAST(me.goals_for_cum - opp.goals_for_cum AS DOUBLE) AS score_diff,
-    CAST(opp.red_cards_cum - me.red_cards_cum AS DOUBLE) AS man_advantage,
-    CAST(me.t AS DOUBLE) / 90.0 AS minute_norm,
+    (
+        (me.own_goals_for_cum + opp.own_goals_conceded_cum)
+        - (opp.own_goals_for_cum + me.own_goals_conceded_cum)
+    )::DOUBLE AS score_diff,
+    (opp.red_cards_cum - me.red_cards_cum)::DOUBLE AS man_advantage,
+    me.t::DOUBLE / 90.0 AS minute_norm,
     me.is_home,
     -- Pre-match ClubElo context (4 features; 0.0 when neutrally imputed)
     me.elo_diff,
@@ -586,24 +444,10 @@ def load_match_tables(
     use_all_matches: bool = True,
     elo_path: Path | str | None = None,
 ) -> duckdb.DuckDBPyConnection:
-    """
-    Loads ``events``, ``team_stats``, ``metadata``, and optional ``match_elo`` CSVs into DuckDB.
+    """Load ``events``, ``team_stats``, ``metadata``, and optional ``match_elo`` CSVs into DuckDB.
 
-    Args:
-        data_dir: Root export directory containing ``match_*_*.csv`` and/or ``combined/``.
-        use_all_matches: When ``True``, loads every per-match CSV matching
-            ``match_*_{events,team_stats,metadata}.csv`` (e.g. all 351 matches) if present,
-            falling back to ``combined/combined_*.csv``. When ``False``, loads ``combined/``.
-        elo_path: Optional path to pre-match ClubElo ratings CSV (defaults to
-            ``<data_dir>/match_elo.csv``). When missing or empty, creates an empty ``match_elo``
-            table so Elo features fall back cleanly to neutral ``0.0``.
-
-    Returns:
-        Open in-memory ``duckdb.DuckDBPyConnection`` with ``events``, ``team_stats``,
-        ``metadata``, and ``match_elo`` tables registered.
-
-    Raises:
-        FileNotFoundError: If neither per-match nor combined CSV tables can be found.
+    Prefers per-match ``match_*_*.csv`` files when ``use_all_matches`` is true, falling back to
+    ``combined/``. Missing or empty ``match_elo.csv`` registers an empty table (neutral ``0.0``).
     """
     root = Path(data_dir)
     con = duckdb.connect()
@@ -616,14 +460,13 @@ def load_match_tables(
             con.execute(_CREATE_EMPTY_MATCH_ELO_SQL)
 
     if use_all_matches and _has_all_per_match_tables(root):
-        con.execute(_CREATE_PER_MATCH_EVENTS_SQL, [str(root / "match_*_events.csv")])
-        con.execute(_CREATE_PER_MATCH_TEAM_STATS_SQL, [str(root / "match_*_team_stats.csv")])
-        con.execute(_CREATE_PER_MATCH_METADATA_SQL, [str(root / "match_*_metadata.csv")])
+        for table_name, create_sql in _CREATE_TABLE_SQL.items():
+            con.execute(create_sql, [str(root / f"match_*_{table_name}.csv")])
         _register_elo()
         return con
 
     combined_dir = root / "combined"
-    for table_name, create_sql in _CREATE_COMBINED_TABLE_TEMPLATE.items():
+    for table_name, create_sql in _CREATE_TABLE_SQL.items():
         csv_path = combined_dir / f"combined_{table_name}.csv"
         if not csv_path.exists():
             con.close()
@@ -641,25 +484,10 @@ def add_future_goal_labels(
     horizon_minutes: int | None = None,
     high_xg_threshold: float | None = None,
 ) -> pd.DataFrame:
-    """
-    Adds primary ``goal_next_m`` and auxiliary threat labels plus ``has_full_horizon`` to a panel.
+    """Add ``goal_next_m``, ``shot_in_box_next_m``, ``high_xg_next_m``, and ``has_full_horizon``.
 
-    For each minute ``t`` inside a half, ``goal_next_m == 1`` if and only if the team
-    (including own goals credited in their favour) scores strictly in ``(t, t + horizon_minutes]``
-    within the **same** half. Two causal auxiliary binary targets are also computed over the
-    same strictly future window when ``shots_in_box`` and ``xg_proxy`` are present:
-        - ``shot_in_box_next_m``: 1 if the team takes >= 1 shot inside the box in ``(t, t + M]``.
-        - ``high_xg_next_m``: 1 if future ``xg_proxy`` sum >= ``high_xg_threshold``.
-
-    Args:
-        panel: Minute-level DataFrame produced by ``_PANEL_SQL`` containing ``match_id``,
-            ``team_id``, ``period_value``, ``t``, and ``goals_scored``.
-        horizon_minutes: Prediction window length ``M`` in minutes (defaults to config).
-        high_xg_threshold: Cumulative xG threshold for ``high_xg_next_m`` (defaults to config).
-
-    Returns:
-        Sorted copy of ``panel`` with ``goal_next_m``, ``shot_in_box_next_m``, ``high_xg_next_m``,
-        and ``has_full_horizon``.
+    Labels look strictly ahead in ``(t, t + horizon_minutes]`` within the same half (never across
+    halftime) and credit own goals to the benefiting team.
     """
     if horizon_minutes is None or high_xg_threshold is None:
         cfg = load_lstm_config()
@@ -724,25 +552,14 @@ def build_minute_panel(
     horizon_minutes: int | None = None,
     high_xg_threshold: float | None = None,
 ) -> pd.DataFrame:
-    """
-    Computes the minute-by-minute causal feature panel and future-goal labels from DuckDB tables.
-
-    Args:
-        con: DuckDB connection containing ``events``, ``team_stats``, ``metadata`` (and optional
-            ``match_elo``) tables.
-        horizon_minutes: Prediction horizon ``M`` in minutes (defaults to central config).
-        high_xg_threshold: Future xG sum threshold for ``high_xg_next_m`` (defaults to config).
-
-    Returns:
-        DataFrame with one row per ``(match_id, team_id, period_value, t)``, all 24 causal
-        features, ``goal_next_m``, and ``has_full_horizon``.
-    """
+    """Build the minute-by-minute causal feature panel and future-goal labels from DuckDB."""
     if horizon_minutes is None:
         horizon_minutes = load_lstm_config().horizon_minutes
     if horizon_minutes < 1:
         raise ValueError(f"horizon_minutes must be >= 1, got {horizon_minutes}")
 
     _ensure_match_elo_table(con)
+    con.execute(_PANEL_MACROS_SQL)
     panel = con.execute(_PANEL_SQL).fetchdf()
     return add_future_goal_labels(
         panel,
@@ -759,23 +576,7 @@ def build_minute_panel_from_frames(
     high_xg_threshold: float | None = None,
     match_elo_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """
-    Convenience wrapper that builds the causal minute panel from in-memory pandas DataFrames.
-
-    Args:
-        events_df: Events table with columns matching ``events`` CSV export.
-        team_stats_df: Team stats table (``match_id``, ``team_id``, ``stat_name``, ``minute``,
-            ``value``).
-        metadata_df: Match metadata table (``match_id``, ``home_team_id``, ``away_team_id``,
-            ``home_team_name``, ``away_team_name``).
-        horizon_minutes: Prediction horizon ``M`` in minutes (defaults to central config).
-        high_xg_threshold: Future xG sum threshold for ``high_xg_next_m`` (defaults to config).
-        match_elo_df: Optional pre-match Elo DataFrame registered as ``match_elo``; when omitted,
-            Elo context features default cleanly to ``0.0``.
-
-    Returns:
-        DataFrame returned by ``build_minute_panel``.
-    """
+    """Build the causal minute panel from in-memory DataFrames (``match_elo_df`` is optional)."""
     con = duckdb.connect()
     try:
         con.register("events", events_df)
@@ -896,23 +697,9 @@ def build_sequences(
     sequence_length: int | None = None,
     feature_names: Sequence[str] = FEATURE_NAMES,
 ) -> tuple[np.ndarray, np.ndarray, pd.DataFrame]:
-    """
-    Slices a minute panel into fixed-length LSTM sequences strictly inside each half.
+    """Slice a minute panel into ``(x, y, meta)`` sequences of length ``L`` strictly within halves.
 
-    Every sample ``i`` represents the sequence of minutes ``[t - sequence_length + 1 .. t]``
-    and predicts ``goal_next_m`` in ``(t, t + M]``. Sequences never cross halftime.
-
-    Args:
-        panel: Output DataFrame from ``build_minute_panel``.
-        sequence_length: Number of consecutive minutes per LSTM input sequence (defaults to
-            central config).
-        feature_names: Ordered feature columns to include along the last tensor axis.
-
-    Returns:
-        Tuple ``(x, y, meta)`` where:
-            - ``x`` has shape ``(N, sequence_length, len(feature_names))`` and dtype ``float32``.
-            - ``y`` has shape ``(N,)`` and dtype ``float32``.
-            - ``meta`` is a DataFrame aligned row-by-row with ``x`` and ``y``.
+    Sample ``i`` spans ``[t - L + 1 .. t]`` and predicts ``goal_next_m`` in ``(t, t + M]``.
     """
     seq_len = load_lstm_config().sequence_length if sequence_length is None else sequence_length
     x_arr, y_arr, _, meta_df = _build_sequences_core(
@@ -930,13 +717,7 @@ def build_sequences_with_aux(
     feature_names: Sequence[str] = FEATURE_NAMES,
     aux_target_names: Sequence[str] = AUX_TARGET_NAMES,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, pd.DataFrame]:
-    """
-    Slices a minute panel into LSTM sequences along with both primary and auxiliary targets.
-
-    Returns:
-        Tuple ``(x, y, y_aux, meta)`` where ``y_aux`` has shape
-        ``(N, len(aux_target_names))`` and dtype ``float32``.
-    """
+    """Slice a minute panel into ``(x, y, y_aux, meta)`` sequences with primary and aux targets."""
     seq_len = load_lstm_config().sequence_length if sequence_length is None else sequence_length
     x_arr, y_arr, y_aux_arr, meta_df = _build_sequences_core(
         panel=panel,
@@ -1000,28 +781,7 @@ def split_and_scale(
     y_aux: np.ndarray | None = None,
     aux_target_names: Sequence[str] = (),
 ) -> LSTMDatasetBundle:
-    """
-    Splits sequences by ``match_id`` and standardizes features using train statistics only.
-
-    Splitting by ``match_id`` prevents nearby minutes from the same match from appearing in
-    both training and evaluation sets. Fitting mean/std only on ``train`` prevents any data
-    leakage from validation or test matches.
-
-    Args:
-        x: Sequence tensor of shape ``(N, L, F)``.
-        y: Target vector of shape ``(N,)``.
-        meta: Aligned metadata DataFrame containing ``match_id``.
-        val_ratio: Fraction of matches assigned to validation (defaults to central config).
-        test_ratio: Fraction of matches assigned to test (defaults to central config).
-        seed: Random seed controlling the match-level shuffle (defaults to central config).
-        clip_z: Symmetric z-score clipping threshold after scaling.
-        y_aux: Optional auxiliary target matrix of shape ``(N, K)`` aligned with ``y``.
-        aux_target_names: Ordered names corresponding to the ``K`` columns of ``y_aux``.
-
-    Returns:
-        ``LSTMDatasetBundle`` holding scaled ``train``, ``val``, and ``test`` splits plus the
-        training scaler statistics.
-    """
+    """Split sequences by ``match_id`` and z-score standardize using train-split statistics only."""
     if val_ratio is None or test_ratio is None or seed is None:
         cfg = load_lstm_config()
         if val_ratio is None:
@@ -1075,15 +835,7 @@ def count_source_matches(
     data_dir: Path | str | None = None,
     use_all_matches: bool | None = None,
 ) -> int:
-    """Counts available source matches under ``data_dir``.
-
-    Args:
-        data_dir: Directory containing per-match or ``combined/`` CSV files.
-        use_all_matches: Whether to count per-match CSVs before falling back to ``combined/``.
-
-    Returns:
-        Number of distinct matches available in the source CSVs.
-    """
+    """Return the number of distinct source matches under ``data_dir``."""
     if data_dir is None or use_all_matches is None:
         cfg = load_lstm_config()
         if data_dir is None:
@@ -1115,26 +867,10 @@ def prepare_lstm_dataset(
     config: LSTMConfig | None = None,
     elo_path: Path | str | None = None,
 ) -> LSTMDatasetBundle:
-    """
-    End-to-end pipeline: loads CSVs, builds causal panel & sequences, splits by match, and scales.
+    """Run the end-to-end pipeline: load CSVs, build panel & sequences, split by match, and scale.
 
-    Args:
-        data_dir: Directory containing scraper CSV outputs (defaults to central config).
-        sequence_length: Number of consecutive past minutes ``L`` fed into the LSTM.
-        horizon_minutes: Future prediction window ``M`` in minutes (target: goal in ``(t, t+M]``).
-        use_all_matches: Load all per-match CSVs in ``data_dir`` (recommended) or fall back to
-            ``combined/``.
-        val_ratio: Fraction of matches held out for validation (defaults to central config).
-        test_ratio: Fraction of matches held out for testing (defaults to central config).
-        seed: Random seed for reproducible match splitting (defaults to central config).
-        high_xg_threshold: Future xG threshold for ``high_xg_next_m`` (defaults to config).
-        config: Optional pre-loaded ``LSTMConfig`` providing defaults.
-        elo_path: Optional path to ``match_elo.csv``. When omitted and ``data_dir`` is ``None``,
-            uses ``cfg.elo_path``; when ``data_dir`` is supplied explicitly, defaults to
-            ``<data_dir>/match_elo.csv``.
-
-    Returns:
-        ``LSTMDatasetBundle`` ready to wrap in PyTorch ``TensorDataset`` / ``DataLoader``.
+    When ``elo_path`` is omitted, uses ``cfg.elo_path`` if ``data_dir`` is also omitted, else
+    ``<data_dir>/match_elo.csv``.
     """
     cfg = config or load_lstm_config()
     resolved_data_dir = (
@@ -1236,19 +972,7 @@ def _unpack_split(data: Mapping[str, np.ndarray], prefix: str) -> SequenceSplit:
 
 
 def save_dataset_bundle(bundle: LSTMDatasetBundle, path: Path | str) -> Path:
-    """
-    Saves an ``LSTMDatasetBundle`` as a portable, compressed ``.npz`` file (zero pickle).
-
-    All string metadata columns are stored as fixed-width Unicode arrays so the archive can
-    be loaded safely with ``allow_pickle=False`` across Python versions (e.g. in Google Colab).
-
-    Args:
-        bundle: Prepared dataset bundle returned by ``prepare_lstm_dataset``.
-        path: Destination ``.npz`` file path (parent directories are created automatically).
-
-    Returns:
-        Resolved ``Path`` to the written ``.npz`` archive.
-    """
+    """Save an ``LSTMDatasetBundle`` to compressed ``.npz`` (fixed-width Unicode, no pickle)."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1278,15 +1002,7 @@ def save_dataset_bundle(bundle: LSTMDatasetBundle, path: Path | str) -> Path:
 
 
 def load_dataset_bundle(path: Path | str) -> LSTMDatasetBundle:
-    """
-    Loads an ``LSTMDatasetBundle`` saved by ``save_dataset_bundle`` using ``allow_pickle=False``.
-
-    Args:
-        path: Path to the ``.npz`` dataset archive.
-
-    Returns:
-        Reconstructed ``LSTMDatasetBundle`` ready for PyTorch training.
-    """
+    """Load an ``LSTMDatasetBundle`` from ``.npz`` with ``allow_pickle=False``."""
     with np.load(Path(path), allow_pickle=False) as data:
         aux_names = (
             tuple(str(name) for name in data["aux_target_names"].tolist())
@@ -1320,16 +1036,7 @@ def is_bundle_fresh(
     cfg: LSTMConfig,
     num_source_matches: int | None = None,
 ) -> tuple[bool, list[str]]:
-    """Checks whether a cached ``LSTMDatasetBundle`` matches ``cfg`` and source matches.
-
-    Args:
-        bundle: Loaded dataset bundle.
-        cfg: Active central LSTM configuration.
-        num_source_matches: Optional current count of source matches in ``data_dir``.
-
-    Returns:
-        Tuple ``(is_fresh, mismatch_reasons)``.
-    """
+    """Return ``(is_fresh, mismatch_reasons)`` comparing a cached bundle to ``cfg``."""
     reasons: list[str] = []
     if bundle.feature_names != FEATURE_NAMES:
         reasons.append(f"feature_names ({len(bundle.feature_names)} != {len(FEATURE_NAMES)})")
@@ -1376,16 +1083,7 @@ def load_or_build_dataset(
     project_root: Path | None = None,
     force_rebuild: bool = False,
 ) -> LSTMDatasetBundle:
-    """Loads the cached ``.npz`` bundle if fresh against ``config``, else rebuilds and saves it.
-
-    Args:
-        config: ``LSTMConfig`` instance, path to a TOML config file, or ``None`` for default.
-        project_root: Optional repository root for resolving relative config paths.
-        force_rebuild: When ``True``, always rebuilds and overwrites the cached ``.npz``.
-
-    Returns:
-        Up-to-date ``LSTMDatasetBundle`` matching ``config``.
-    """
+    """Load the cached ``.npz`` bundle if fresh against ``config``, else rebuild and save it."""
     cfg = config if isinstance(config, LSTMConfig) else load_lstm_config(config)
     dataset_path = resolve_project_path(cfg.dataset_path, project_root)
     data_dir = resolve_project_path(cfg.data_dir, project_root)
@@ -1429,62 +1127,17 @@ def load_or_build_dataset(
 
 
 def _parse_cli_args() -> argparse.Namespace:
-    """Parses CLI arguments for exporting a compact ``.npz`` bundle for Google Colab."""
-    cli = argparse.ArgumentParser(
-        description=(
-            "Build and save a compressed LSTM dataset (.npz) using central config defaults."
-        ),
-    )
-    cli.add_argument(
-        "--config",
-        default=None,
-        help="Optional path to YAML/TOML config file (default: config/lstm_config.yaml).",
-    )
-    cli.add_argument(
-        "--data-dir",
-        default=None,
-        help="Directory containing match_*_*.csv or combined/ CSVs (defaults to config).",
-    )
-    cli.add_argument(
-        "--output",
-        default=None,
-        help="Output .npz archive path (defaults to config).",
-    )
-    cli.add_argument(
-        "--sequence-length",
-        type=int,
-        default=None,
-        help="Consecutive past minutes per LSTM sequence L (defaults to config).",
-    )
-    cli.add_argument(
-        "--horizon",
-        type=int,
-        default=None,
-        help="Future prediction horizon M in minutes (defaults to config).",
-    )
-    cli.add_argument(
-        "--val-ratio",
-        type=float,
-        default=None,
-        help="Validation match split fraction (defaults to config).",
-    )
-    cli.add_argument(
-        "--test-ratio",
-        type=float,
-        default=None,
-        help="Test match split fraction (defaults to config).",
-    )
-    cli.add_argument(
-        "--combined-only",
-        action="store_true",
-        help="Read only output/combined/ instead of all per-match CSVs.",
-    )
-    cli.add_argument(
-        "--seed",
-        type=int,
-        default=None,
-        help="Random seed for match-level train/val/test split (defaults to config).",
-    )
+    """Parse CLI arguments for exporting a compressed ``.npz`` bundle."""
+    cli = argparse.ArgumentParser(description="Build and save a compressed LSTM dataset (.npz).")
+    cli.add_argument("--config", help="Config file path (default: config/lstm_config.yaml).")
+    cli.add_argument("--data-dir", help="Input directory with match_*_*.csv or combined/.")
+    cli.add_argument("--output", help="Output .npz archive path (defaults to config).")
+    cli.add_argument("--sequence-length", type=int, help="Past minutes L per sequence.")
+    cli.add_argument("--horizon", type=int, help="Future prediction horizon M in minutes.")
+    cli.add_argument("--val-ratio", type=float, help="Validation match split fraction.")
+    cli.add_argument("--test-ratio", type=float, help="Test match split fraction.")
+    cli.add_argument("--combined-only", action="store_true", help="Use combined/ CSVs only.")
+    cli.add_argument("--seed", type=int, help="Random seed for match-level split.")
     return cli.parse_args()
 
 

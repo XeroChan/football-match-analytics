@@ -191,7 +191,7 @@ _NOT_FINISHED_STATUSES = frozenset(
         "LIVE",
         "NS",
         "TBD",
-    }
+    },
 )
 _STATUS_AND_SCORE_KEYS = ("elapsed", "statusText", "status", "isResult", "ftScore", "score")
 

@@ -65,7 +65,7 @@ def _make_metadata(
                 "home_team_name": f"Home_{match_id}",
                 "away_team_name": f"Away_{match_id}",
             },
-        ]
+        ],
     )
 
 
@@ -106,7 +106,7 @@ def _empty_team_stats() -> pd.DataFrame:
             "stat_name": pd.Series(dtype="str"),
             "minute": pd.Series(dtype="int64"),
             "value": pd.Series(dtype="float64"),
-        }
+        },
     )
 
 
@@ -127,7 +127,7 @@ def test_own_goal_credited_to_opponent() -> None:
                 is_own_goal=True,
             ),
             _make_event(expanded_minute=30, team_id=200),
-        ]
+        ],
     )
     panel = build_minute_panel_from_frames(
         events_df,
@@ -227,7 +227,7 @@ def test_halftime_boundary_isolation() -> None:
                 y=50.0,
             ),
             _make_event(period_value=2, expanded_minute=65, team_id=200),
-        ]
+        ],
     )
     panel = build_minute_panel_from_frames(
         events_df,
@@ -264,7 +264,7 @@ def test_team_stats_summed_not_differenced() -> None:
         [
             _make_event(expanded_minute=0, team_id=100),
             _make_event(expanded_minute=5, team_id=200),
-        ]
+        ],
     )
     team_stats_df = pd.DataFrame(
         [
@@ -278,7 +278,7 @@ def test_team_stats_summed_not_differenced() -> None:
             {"match_id": 1, "team_id": 200, "stat_name": "clearances", "minute": 1, "value": 2.0},
             {"match_id": 1, "team_id": 200, "stat_name": "clearances", "minute": 3, "value": 2.0},
             {"match_id": 1, "team_id": 100, "stat_name": "clearances", "minute": 2, "value": 1.0},
-        ]
+        ],
     )
     panel = build_minute_panel_from_frames(
         events_df,
@@ -307,10 +307,10 @@ def test_split_by_match_and_train_only_scaling() -> None:
         events_rows.extend(
             [
                 _make_event(
-                    match_id=mid, period_value=1, team_id=home_id, expanded_minute=0, x=x_val
+                    match_id=mid, period_value=1, team_id=home_id, expanded_minute=0, x=x_val,
                 ),
                 _make_event(
-                    match_id=mid, period_value=1, team_id=away_id, expanded_minute=25, x=50.0
+                    match_id=mid, period_value=1, team_id=away_id, expanded_minute=25, x=50.0,
                 ),
                 _make_event(
                     match_id=mid,
@@ -322,7 +322,7 @@ def test_split_by_match_and_train_only_scaling() -> None:
                     is_goal=True,
                     x=90.0,
                 ),
-            ]
+            ],
         )
 
     panel = build_minute_panel_from_frames(
@@ -380,7 +380,7 @@ def test_save_and_load_dataset_bundle_roundtrip(tmp_path: Path) -> None:
                     is_goal=True,
                     x=90.0,
                 ),
-            ]
+            ],
         )
 
     panel = build_minute_panel_from_frames(
@@ -452,7 +452,7 @@ def test_auxiliary_targets_causal_and_roundtrip(tmp_path: Path) -> None:
                     y=50.0,
                 ),
                 _make_event(match_id=mid, period_value=2, team_id=away_id, expanded_minute=60),
-            ]
+            ],
         )
 
     panel = build_minute_panel_from_frames(
@@ -507,7 +507,7 @@ def test_prematch_elo_features_and_neutral_imputation() -> None:
             _make_event(match_id=1, expanded_minute=10, team_id=200),
             _make_event(match_id=2, expanded_minute=0, team_id=300),
             _make_event(match_id=2, expanded_minute=10, team_id=400),
-        ]
+        ],
     )
     meta_df = pd.concat(
         [
@@ -534,7 +534,7 @@ def test_prematch_elo_features_and_neutral_imputation() -> None:
                 "away_golo": 0.1,
                 "has_both_elo": False,
             },
-        ]
+        ],
     )
 
     panel = build_minute_panel_from_frames(
@@ -612,7 +612,7 @@ def test_rolling_5m_features_causal_and_half_isolated() -> None:
             ),
             _make_event(period_value=2, expanded_minute=46, team_id=200, x=40.0, y=50.0),
             _make_event(period_value=2, expanded_minute=50, team_id=100, x=40.0, y=50.0),
-        ]
+        ],
     )
     panel = build_minute_panel_from_frames(
         events_df,

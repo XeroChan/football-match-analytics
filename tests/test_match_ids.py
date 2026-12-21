@@ -43,7 +43,7 @@ def test_no_duplicate_match_ids_within_competition() -> None:
             duplicates.append(f"{competition}: {details}")
 
     assert not duplicates, "Duplicate match ID(s) found within competitions:\n  " + "\n  ".join(
-        duplicates
+        duplicates,
     )
 
 

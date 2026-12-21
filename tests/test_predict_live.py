@@ -72,7 +72,7 @@ def _make_raw_match_payload(
                     "endY": 50.0,
                     "qualifiers": [],
                     "satisfiedEventsTypes": [],
-                }
+                },
             )
             event_id += 1
 
@@ -307,7 +307,7 @@ def test_checkpoint_num_aux_targets_and_torch_roundtrip(tmp_path: Any) -> None:
         _checkpoint_num_aux_targets(
             {
                 "model_state_dict": {"aux_head.weight": np.zeros((2, 16), dtype=np.float32)},
-            }
+            },
         )
         == 2
     )

@@ -194,7 +194,7 @@ def _build_live_panel(raw_data: dict[str, Any], horizon_minutes: int) -> pd.Data
     team_stats_df = dataset.team_stats_df
     if team_stats_df.empty:
         team_stats_df = pd.DataFrame(
-            {col: pd.Series(dtype=dtype) for col, dtype in _EMPTY_TEAM_STATS_DTYPES.items()}
+            {col: pd.Series(dtype=dtype) for col, dtype in _EMPTY_TEAM_STATS_DTYPES.items()},
         )
 
     panel = build_minute_panel_from_frames(
@@ -370,7 +370,7 @@ def extract_all_windows(
                     "window_start_minute": int(minutes[start_pos]),
                     "minute": int(minutes[end_pos]),
                     "score_diff": round(float(row["score_diff"])),
-                }
+                },
             )
 
     if not windows:
@@ -385,7 +385,7 @@ def extract_all_windows(
                 "window_start_minute",
                 "minute",
                 "score_diff",
-            ]
+            ],
         )
 
     return np.stack(windows, axis=0).astype(np.float32), pd.DataFrame(meta_rows)
@@ -728,7 +728,7 @@ def format_prediction(pred: LiveMatchPrediction) -> str:
             f"  Away ({a.team_name:<22}): {a.goal_probability:6.2%}  (score_diff: {a.score_diff:+d})",
             f"  Any team scores next {pred.horizon_minutes}m     : {pred.any_goal_probability:6.2%}",
             "=" * 72,
-        ]
+        ],
     )
 
 

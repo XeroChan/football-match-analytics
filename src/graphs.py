@@ -58,10 +58,10 @@ def load_tables(out_dir: str | Path = "output") -> tuple[pd.DataFrame, pd.DataFr
     events = events[~events["period_value"].isin(SKIPPED_PERIODS)].copy()
     events["czas"] = events["expanded_minute"] + events["second"].fillna(0) / 60
     formations = pd.concat(
-        [pd.read_csv(f) for f in sorted(out.glob("*_formations.csv"))], ignore_index=True
+        [pd.read_csv(f) for f in sorted(out.glob("*_formations.csv"))], ignore_index=True,
     )
     players = pd.concat(
-        [pd.read_csv(f) for f in sorted(out.glob("*_players.csv"))], ignore_index=True
+        [pd.read_csv(f) for f in sorted(out.glob("*_players.csv"))], ignore_index=True,
     )
     return events, formations, players
 
@@ -82,7 +82,7 @@ def _player_positions(events: pd.DataFrame, minutes: np.ndarray) -> pd.DataFrame
         {
             "player_id": np.repeat(players, len(minutes)),
             "minuta": np.tile(np.asarray(minutes, dtype=float), len(players)),
-        }
+        },
     )
     merged = pd.merge_asof(
         grid.sort_values("minuta"),
@@ -317,7 +317,7 @@ def build_minute_graphs(
     if verbose:
         print(
             f"mecze {len(xs)} | snapshotow {sum(len(v) for v in metas)}"
-            f" | zapisano {target.name} ({target.stat().st_size / 1024**2:.1f} MB)"
+            f" | zapisano {target.name} ({target.stat().st_size / 1024**2:.1f} MB)",
         )
     return target
 
@@ -557,7 +557,7 @@ def build_event_graphs(
     if verbose:
         print(
             f"mecze {len(matches)} | krokow {step_off[-1]} | krawedzi {edge_off[-1]}"
-            f" | zapisano {target.name} ({target.stat().st_size / 1024**2:.1f} MB)"
+            f" | zapisano {target.name} ({target.stat().st_size / 1024**2:.1f} MB)",
         )
     return target
 

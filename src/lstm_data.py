@@ -15,8 +15,10 @@ Why this compact 20-feature set?
 from __future__ import annotations
 
 import argparse
+import logging
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from zipfile import BadZipFile
@@ -24,12 +26,41 @@ from zipfile import BadZipFile
 import duckdb
 import numpy as np
 import pandas as pd
+from rich.progress import Progress
 
+from src.logging_utils import (
+    add_logging_args,
+    create_progress,
+    ensure_logging,
+    progress_task,
+    setup_logging,
+)
 from src.lstm_config import LSTMConfig, load_lstm_config, resolve_project_path
+
+logger = logging.getLogger(__name__)
+_PROGRESS_BATCH_SIZE = 32
+
+
+@contextmanager
+def _maybe_progress(
+    progress: Progress | None,
+    show_progress: bool,
+) -> Generator[Progress | None]:
+    """Yield an existing progress bar, create a scoped one, or yield ``None``."""
+    if progress is not None:
+        yield progress
+        return
+    if not show_progress:
+        yield None
+        return
+    with create_progress() as scoped:
+        yield scoped
+
 
 # ---------------------------------------------------------------------------
 # Compact, causal 26-feature catalogue (22 in-match + 4 pre-match ClubElo)
 # ---------------------------------------------------------------------------
+
 
 FEATURE_NAMES: tuple[str, ...] = (
     # 1. Minute-t dynamic activity (10 features)
@@ -455,6 +486,9 @@ def load_match_tables(
     data_dir: Path | str = "output",
     use_all_matches: bool = True,
     elo_path: Path | str | None = None,
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
 ) -> duckdb.DuckDBPyConnection:
     """Load ``events``, ``team_stats``, ``metadata``, and optional ``match_elo`` CSVs into DuckDB.
 
@@ -465,29 +499,57 @@ def load_match_tables(
     con = duckdb.connect()
     elo_file = Path(elo_path) if elo_path is not None else root / "match_elo.csv"
 
-    def _register_elo() -> None:
+    def _register_elo(active_progress: Progress | None, task_id: object) -> None:
+        if active_progress is not None and task_id is not None:
+            active_progress.update(task_id, status="match_elo")  # type: ignore[arg-type]
         if elo_file.exists() and elo_file.stat().st_size > 0:
             con.execute(_CREATE_MATCH_ELO_FROM_CSV_SQL, [str(elo_file)])
+            logger.debug("Loaded DuckDB table 'match_elo' from %s", elo_file)
         else:
             con.execute(_CREATE_EMPTY_MATCH_ELO_SQL)
+            logger.debug("Registered empty DuckDB table 'match_elo' (missing or empty)")
+        if active_progress is not None and task_id is not None:
+            active_progress.advance(task_id, 1)  # type: ignore[arg-type]
 
-    if use_all_matches and _has_all_per_match_tables(root):
-        for table_name, create_sql in _CREATE_TABLE_SQL.items():
-            con.execute(create_sql, [str(root / f"match_*_{table_name}.csv")])
-        _register_elo()
-        return con
+    use_per_match = use_all_matches and _has_all_per_match_tables(root)
+    if not use_per_match:
+        combined_dir = root / "combined"
+        for table_name in _CREATE_TABLE_SQL:
+            csv_path = combined_dir / f"combined_{table_name}.csv"
+            if not csv_path.exists():
+                con.close()
+                raise FileNotFoundError(
+                    f"Missing '{csv_path}'. Run `python -m src.main` first or pass a valid "
+                    "`data_dir`.",
+                )
 
-    combined_dir = root / "combined"
-    for table_name, create_sql in _CREATE_TABLE_SQL.items():
-        csv_path = combined_dir / f"combined_{table_name}.csv"
-        if not csv_path.exists():
-            con.close()
-            raise FileNotFoundError(
-                f"Missing '{csv_path}'. Run `python -m src.main` first or pass a valid `data_dir`.",
+    total_tables = len(_CREATE_TABLE_SQL) + 1
+    with _maybe_progress(progress, show_progress) as active_progress:
+        task_id = (
+            active_progress.add_task(
+                "Loading DuckDB tables",
+                total=total_tables,
+                status="",
             )
-        con.execute(create_sql, [str(csv_path)])
+            if active_progress is not None
+            else None
+        )
+        for table_name, create_sql in _CREATE_TABLE_SQL.items():
+            if active_progress is not None and task_id is not None:
+                active_progress.update(task_id, status=table_name)
+            source = (
+                root / f"match_*_{table_name}.csv"
+                if use_per_match
+                else root / "combined" / f"combined_{table_name}.csv"
+            )
+            con.execute(create_sql, [str(source)])
+            logger.debug("Loaded DuckDB table '%s' from %s", table_name, source)
+            if active_progress is not None and task_id is not None:
+                active_progress.advance(task_id, 1)
+        _register_elo(active_progress, task_id)
+        if active_progress is not None and task_id is not None:
+            active_progress.update(task_id, status="")
 
-    _register_elo()
     return con
 
 
@@ -495,6 +557,9 @@ def add_future_goal_labels(
     panel: pd.DataFrame,
     horizon_minutes: int | None = None,
     high_xg_threshold: float | None = None,
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
 ) -> pd.DataFrame:
     """Add ``goal_next_m``, ``shot_in_box_next_m``, ``high_xg_next_m``, and ``has_full_horizon``.
 
@@ -532,25 +597,48 @@ def add_future_goal_labels(
     has_full_horizon = np.zeros(len(sorted_panel), dtype=bool)
 
     grouped = sorted_panel.groupby(["match_id", "team_id", "period_value"], sort=False).groups
-    for idx in grouped.values():
-        half_pos = np.asarray(list(idx), dtype=np.int64)
-        half_goals = goals[half_pos]
-        half_shots = shots[half_pos]
-        half_xg = xg_vals[half_pos]
-        half_t = minutes[half_pos]
-        half_max_t = int(half_t[-1])
+    n_groups = len(grouped)
+    with _maybe_progress(progress, show_progress) as active_progress:
+        task_id = (
+            active_progress.add_task(
+                "Labeling future targets",
+                total=n_groups,
+                status="",
+            )
+            if active_progress is not None
+            else None
+        )
+        pending = 0
+        for idx in grouped.values():
+            half_pos = np.asarray(list(idx), dtype=np.int64)
+            half_goals = goals[half_pos]
+            half_shots = shots[half_pos]
+            half_xg = xg_vals[half_pos]
+            half_t = minutes[half_pos]
+            half_max_t = int(half_t[-1])
 
-        for local_i in range(len(half_pos)):
-            win_end = local_i + 1 + horizon_minutes
-            future_goals = half_goals[local_i + 1 : win_end]
-            future_shots = half_shots[local_i + 1 : win_end]
-            future_xg = half_xg[local_i + 1 : win_end]
+            for local_i in range(len(half_pos)):
+                win_end = local_i + 1 + horizon_minutes
+                future_goals = half_goals[local_i + 1 : win_end]
+                future_shots = half_shots[local_i + 1 : win_end]
+                future_xg = half_xg[local_i + 1 : win_end]
 
-            pos_idx = half_pos[local_i]
-            goal_next_m[pos_idx] = 1 if np.any(future_goals > 0) else 0
-            shot_in_box_next_m[pos_idx] = 1 if np.any(future_shots > 0) else 0
-            high_xg_next_m[pos_idx] = 1 if float(np.sum(future_xg)) >= high_xg_threshold else 0
-            has_full_horizon[pos_idx] = int(half_t[local_i]) + horizon_minutes <= half_max_t
+                pos_idx = half_pos[local_i]
+                goal_next_m[pos_idx] = 1 if np.any(future_goals > 0) else 0
+                shot_in_box_next_m[pos_idx] = 1 if np.any(future_shots > 0) else 0
+                high_xg_next_m[pos_idx] = 1 if float(np.sum(future_xg)) >= high_xg_threshold else 0
+                has_full_horizon[pos_idx] = int(half_t[local_i]) + horizon_minutes <= half_max_t
+
+            pending += 1
+            if (
+                active_progress is not None
+                and task_id is not None
+                and pending >= _PROGRESS_BATCH_SIZE
+            ):
+                active_progress.advance(task_id, pending)
+                pending = 0
+        if active_progress is not None and task_id is not None and pending > 0:
+            active_progress.advance(task_id, pending)
 
     sorted_panel["goal_next_m"] = goal_next_m
     sorted_panel["shot_in_box_next_m"] = shot_in_box_next_m
@@ -563,6 +651,9 @@ def build_minute_panel(
     con: duckdb.DuckDBPyConnection,
     horizon_minutes: int | None = None,
     high_xg_threshold: float | None = None,
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
 ) -> pd.DataFrame:
     """Build the minute-by-minute causal feature panel and future-goal labels from DuckDB."""
     if horizon_minutes is None:
@@ -571,13 +662,20 @@ def build_minute_panel(
         raise ValueError(f"horizon_minutes must be >= 1, got {horizon_minutes}")
 
     _ensure_match_elo_table(con)
-    con.execute(_PANEL_MACROS_SQL)
-    panel = con.execute(_PANEL_SQL).fetchdf()
-    return add_future_goal_labels(
-        panel,
-        horizon_minutes=horizon_minutes,
-        high_xg_threshold=high_xg_threshold,
-    )
+    with _maybe_progress(progress, show_progress) as active_progress:
+        if active_progress is not None:
+            with progress_task(active_progress, "Building minute panel (SQL)"):
+                con.execute(_PANEL_MACROS_SQL)
+                panel = con.execute(_PANEL_SQL).fetchdf()
+        else:
+            con.execute(_PANEL_MACROS_SQL)
+            panel = con.execute(_PANEL_SQL).fetchdf()
+        return add_future_goal_labels(
+            panel,
+            horizon_minutes=horizon_minutes,
+            high_xg_threshold=high_xg_threshold,
+            progress=active_progress,
+        )
 
 
 def build_minute_panel_from_frames(
@@ -641,6 +739,9 @@ def _build_sequences_core(
     sequence_length: int,
     feature_names: Sequence[str],
     aux_target_names: Sequence[str] | None,
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, pd.DataFrame]:
     """Shared half-bounded sequence extractor for single-task and multi-task pipelines."""
     if sequence_length < 1:
@@ -662,21 +763,42 @@ def _build_sequences_core(
     meta_indices: list[int] = []
 
     grouped = sorted_panel.groupby(["match_id", "team_id", "period_value"], sort=False).groups
-    for idx in grouped.values():
-        pos = np.asarray(list(idx), dtype=np.int64)
-        hx, hy, ha, hm = _extract_half_sequences(
-            feature_matrix[pos],
-            targets[pos],
-            minutes[pos],
-            valid[pos],
-            pos,
-            sequence_length,
-            half_aux=aux_matrix[pos] if aux_matrix is not None else None,
+    with _maybe_progress(progress, show_progress) as active_progress:
+        task_id = (
+            active_progress.add_task(
+                "Building half-bounded sequences",
+                total=len(grouped),
+                status="",
+            )
+            if active_progress is not None
+            else None
         )
-        all_x.extend(hx)
-        all_y.extend(hy)
-        all_aux.extend(ha)
-        meta_indices.extend(hm)
+        pending = 0
+        for idx in grouped.values():
+            pos = np.asarray(list(idx), dtype=np.int64)
+            hx, hy, ha, hm = _extract_half_sequences(
+                feature_matrix[pos],
+                targets[pos],
+                minutes[pos],
+                valid[pos],
+                pos,
+                sequence_length,
+                half_aux=aux_matrix[pos] if aux_matrix is not None else None,
+            )
+            all_x.extend(hx)
+            all_y.extend(hy)
+            all_aux.extend(ha)
+            meta_indices.extend(hm)
+            pending += 1
+            if (
+                active_progress is not None
+                and task_id is not None
+                and pending >= _PROGRESS_BATCH_SIZE
+            ):
+                active_progress.advance(task_id, pending)
+                pending = 0
+        if active_progress is not None and task_id is not None and pending > 0:
+            active_progress.advance(task_id, pending)
 
     if not all_x:
         empty_x = np.empty((0, sequence_length, len(feature_names)), dtype=np.float32)
@@ -700,6 +822,9 @@ def build_sequences(
     panel: pd.DataFrame,
     sequence_length: int | None = None,
     feature_names: Sequence[str] = FEATURE_NAMES,
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
 ) -> tuple[np.ndarray, np.ndarray, pd.DataFrame]:
     """Slice a minute panel into ``(x, y, meta)`` sequences of length ``L`` strictly within halves.
 
@@ -711,6 +836,8 @@ def build_sequences(
         sequence_length=seq_len,
         feature_names=feature_names,
         aux_target_names=None,
+        show_progress=show_progress,
+        progress=progress,
     )
     return x_arr, y_arr, meta_df
 
@@ -720,6 +847,9 @@ def build_sequences_with_aux(
     sequence_length: int | None = None,
     feature_names: Sequence[str] = FEATURE_NAMES,
     aux_target_names: Sequence[str] = AUX_TARGET_NAMES,
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, pd.DataFrame]:
     """Slice a minute panel into ``(x, y, y_aux, meta)`` sequences with primary and aux targets."""
     seq_len = load_lstm_config().sequence_length if sequence_length is None else sequence_length
@@ -728,6 +858,8 @@ def build_sequences_with_aux(
         sequence_length=seq_len,
         feature_names=feature_names,
         aux_target_names=aux_target_names,
+        show_progress=show_progress,
+        progress=progress,
     )
     if y_aux_arr is None:
         y_aux_arr = np.empty((len(y_arr), 0), dtype=np.float32)
@@ -870,12 +1002,15 @@ def prepare_lstm_dataset(
     high_xg_threshold: float | None = None,
     config: LSTMConfig | None = None,
     elo_path: Path | str | None = None,
+    *,
+    show_progress: bool = True,
 ) -> LSTMDatasetBundle:
     """Run the end-to-end pipeline: load CSVs, build panel & sequences, split by match, and scale.
 
     When ``elo_path`` is omitted, uses ``cfg.elo_path`` if ``data_dir`` is also omitted, else
     ``<data_dir>/match_elo.csv``.
     """
+    ensure_logging()
     cfg = config or load_lstm_config()
     resolved_data_dir = (
         Path(data_dir) if data_dir is not None else resolve_project_path(cfg.data_dir)
@@ -895,36 +1030,41 @@ def prepare_lstm_dataset(
     split_seed = cfg.seed if seed is None else seed
     xg_thresh = cfg.high_xg_threshold if high_xg_threshold is None else high_xg_threshold
 
-    con = load_match_tables(
-        data_dir=resolved_data_dir,
-        use_all_matches=all_matches,
-        elo_path=resolved_elo_path,
-    )
-    try:
-        panel = build_minute_panel(
-            con,
-            horizon_minutes=horizon,
-            high_xg_threshold=xg_thresh,
+    with create_progress(disable=not show_progress) as progress:
+        con = load_match_tables(
+            data_dir=resolved_data_dir,
+            use_all_matches=all_matches,
+            elo_path=resolved_elo_path,
+            progress=progress,
         )
-    finally:
-        con.close()
+        try:
+            panel = build_minute_panel(
+                con,
+                horizon_minutes=horizon,
+                high_xg_threshold=xg_thresh,
+                progress=progress,
+            )
+        finally:
+            con.close()
 
-    x, y, y_aux, meta = build_sequences_with_aux(
-        panel,
-        sequence_length=seq_len,
-        feature_names=FEATURE_NAMES,
-        aux_target_names=AUX_TARGET_NAMES,
-    )
-    bundle = split_and_scale(
-        x=x,
-        y=y,
-        meta=meta,
-        val_ratio=val_r,
-        test_ratio=test_r,
-        seed=split_seed,
-        y_aux=y_aux,
-        aux_target_names=AUX_TARGET_NAMES,
-    )
+        x, y, y_aux, meta = build_sequences_with_aux(
+            panel,
+            sequence_length=seq_len,
+            feature_names=FEATURE_NAMES,
+            aux_target_names=AUX_TARGET_NAMES,
+            progress=progress,
+        )
+        with progress_task(progress, "Splitting & scaling sequences"):
+            bundle = split_and_scale(
+                x=x,
+                y=y,
+                meta=meta,
+                val_ratio=val_r,
+                test_ratio=test_r,
+                seed=split_seed,
+                y_aux=y_aux,
+                aux_target_names=AUX_TARGET_NAMES,
+            )
     bundle.horizon_minutes = horizon
     bundle.high_xg_threshold = float(xg_thresh)
     bundle.num_source_matches = count_source_matches(
@@ -975,33 +1115,50 @@ def _unpack_split(data: Mapping[str, np.ndarray], prefix: str) -> SequenceSplit:
     )
 
 
-def save_dataset_bundle(bundle: LSTMDatasetBundle, path: Path | str) -> Path:
+def save_dataset_bundle(
+    bundle: LSTMDatasetBundle,
+    path: Path | str,
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
+) -> Path:
     """Save an ``LSTMDatasetBundle`` to compressed ``.npz`` (fixed-width Unicode, no pickle)."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    payload: dict[str, np.ndarray] = {
-        "feature_names": np.asarray([str(name) for name in bundle.feature_names], dtype=str),
-        "feature_mean": bundle.feature_mean.astype(np.float32),
-        "feature_std": bundle.feature_std.astype(np.float32),
-        "sequence_length": np.asarray(bundle.sequence_length, dtype=np.int64),
-        "horizon_minutes": np.asarray(bundle.horizon_minutes, dtype=np.int64),
-        "aux_target_names": np.asarray([str(name) for name in bundle.aux_target_names], dtype=str),
-    }
-    if bundle.val_ratio is not None:
-        payload["val_ratio"] = np.asarray(bundle.val_ratio, dtype=np.float64)
-    if bundle.test_ratio is not None:
-        payload["test_ratio"] = np.asarray(bundle.test_ratio, dtype=np.float64)
-    if bundle.seed is not None:
-        payload["seed"] = np.asarray(bundle.seed, dtype=np.int64)
-    if bundle.num_source_matches is not None:
-        payload["num_source_matches"] = np.asarray(bundle.num_source_matches, dtype=np.int64)
-    if bundle.high_xg_threshold is not None:
-        payload["high_xg_threshold"] = np.asarray(bundle.high_xg_threshold, dtype=np.float64)
-    for prefix, split in (("train", bundle.train), ("val", bundle.val), ("test", bundle.test)):
-        payload.update(_pack_split(prefix, split))
+    def _pack_and_write() -> None:
+        payload: dict[str, np.ndarray] = {
+            "feature_names": np.asarray([str(name) for name in bundle.feature_names], dtype=str),
+            "feature_mean": bundle.feature_mean.astype(np.float32),
+            "feature_std": bundle.feature_std.astype(np.float32),
+            "sequence_length": np.asarray(bundle.sequence_length, dtype=np.int64),
+            "horizon_minutes": np.asarray(bundle.horizon_minutes, dtype=np.int64),
+            "aux_target_names": np.asarray(
+                [str(name) for name in bundle.aux_target_names],
+                dtype=str,
+            ),
+        }
+        if bundle.val_ratio is not None:
+            payload["val_ratio"] = np.asarray(bundle.val_ratio, dtype=np.float64)
+        if bundle.test_ratio is not None:
+            payload["test_ratio"] = np.asarray(bundle.test_ratio, dtype=np.float64)
+        if bundle.seed is not None:
+            payload["seed"] = np.asarray(bundle.seed, dtype=np.int64)
+        if bundle.num_source_matches is not None:
+            payload["num_source_matches"] = np.asarray(bundle.num_source_matches, dtype=np.int64)
+        if bundle.high_xg_threshold is not None:
+            payload["high_xg_threshold"] = np.asarray(bundle.high_xg_threshold, dtype=np.float64)
+        for prefix, split in (("train", bundle.train), ("val", bundle.val), ("test", bundle.test)):
+            payload.update(_pack_split(prefix, split))
 
-    np.savez_compressed(out_path, **payload)
+        np.savez_compressed(out_path, **payload)
+
+    with _maybe_progress(progress, show_progress) as active_progress:
+        if active_progress is not None:
+            with progress_task(active_progress, f"Saving dataset ({out_path.name})"):
+                _pack_and_write()
+        else:
+            _pack_and_write()
     return out_path
 
 
@@ -1086,8 +1243,11 @@ def load_or_build_dataset(
     config: LSTMConfig | Path | str | None = None,
     project_root: Path | None = None,
     force_rebuild: bool = False,
+    *,
+    show_progress: bool = True,
 ) -> LSTMDatasetBundle:
     """Load the cached ``.npz`` bundle if fresh against ``config``, else rebuild and save it."""
+    ensure_logging()
     cfg = config if isinstance(config, LSTMConfig) else load_lstm_config(config)
     dataset_path = resolve_project_path(cfg.dataset_path, project_root)
     data_dir = resolve_project_path(cfg.data_dir, project_root)
@@ -1100,19 +1260,22 @@ def load_or_build_dataset(
         try:
             cached = load_dataset_bundle(dataset_path)
         except (BadZipFile, EOFError, KeyError, OSError, ValueError) as exc:
-            print(f"[dataset] Failed to load '{dataset_path}' ({exc}); rebuilding...")
+            logger.warning("Failed to load '%s' (%s); rebuilding...", dataset_path, exc)
         else:
             fresh, reasons = is_bundle_fresh(cached, cfg, num_source_matches=source_matches)
             if fresh:
-                print(
-                    f"[dataset] Loaded up-to-date bundle '{dataset_path}' "
-                    f"(matches={source_matches}, val={cfg.val_ratio:.2f}, "
-                    f"test={cfg.test_ratio:.2f})",
+                logger.info(
+                    "Loaded up-to-date bundle '%s' (matches=%d, val=%.2f, test=%.2f)",
+                    dataset_path,
+                    source_matches,
+                    cfg.val_ratio,
+                    cfg.test_ratio,
                 )
                 return cached
-            print(
-                f"[dataset] Cached bundle '{dataset_path}' is stale "
-                f"({', '.join(reasons)}); rebuilding...",
+            logger.info(
+                "Cached bundle '%s' is stale (%s); rebuilding...",
+                dataset_path,
+                ", ".join(reasons),
             )
 
     elo_path = resolve_project_path(cfg.elo_path, project_root)
@@ -1120,12 +1283,15 @@ def load_or_build_dataset(
         data_dir=data_dir,
         config=cfg,
         elo_path=elo_path,
+        show_progress=show_progress,
     )
-    save_dataset_bundle(bundle, dataset_path)
-    print(
-        f"[dataset] Rebuilt and saved bundle '{dataset_path}' "
-        f"(matches={bundle.num_source_matches}, val={cfg.val_ratio:.2f}, "
-        f"test={cfg.test_ratio:.2f})",
+    save_dataset_bundle(bundle, dataset_path, show_progress=show_progress)
+    logger.info(
+        "Rebuilt and saved bundle '%s' (matches=%s, val=%.2f, test=%.2f)",
+        dataset_path,
+        bundle.num_source_matches,
+        cfg.val_ratio,
+        cfg.test_ratio,
     )
     return bundle
 
@@ -1142,12 +1308,15 @@ def _parse_cli_args() -> argparse.Namespace:
     cli.add_argument("--test-ratio", type=float, help="Test match split fraction.")
     cli.add_argument("--combined-only", action="store_true", help="Use combined/ CSVs only.")
     cli.add_argument("--seed", type=int, help="Random seed for match-level split.")
+    add_logging_args(cli)
     return cli.parse_args()
 
 
 def main() -> None:
     """CLI entry point for building and exporting ``lstm_dataset.npz``."""
     args = _parse_cli_args()
+    setup_logging(verbose=args.verbose, quiet=args.quiet)
+    show_progress = not args.quiet
     cfg = load_lstm_config(args.config)
     bundle = prepare_lstm_dataset(
         data_dir=args.data_dir,
@@ -1159,15 +1328,20 @@ def main() -> None:
         seed=args.seed,
         config=cfg,
         elo_path=resolve_project_path(cfg.elo_path) if args.data_dir is None else None,
+        show_progress=show_progress,
     )
     output_target = (
         Path(args.output) if args.output is not None else resolve_project_path(cfg.dataset_path)
     )
-    out_path = save_dataset_bundle(bundle, output_target)
+    out_path = save_dataset_bundle(bundle, output_target, show_progress=show_progress)
     size_mb = out_path.stat().st_size / (1024.0 * 1024.0)
-    print(
-        f"Saved LSTM dataset bundle to: {out_path.resolve()} ({size_mb:.2f} MB) "
-        f"[val={bundle.val_ratio:.2f}, test={bundle.test_ratio:.2f}, seed={bundle.seed}]",
+    logger.info(
+        "Saved LSTM dataset bundle to: %s (%.2f MB) [val=%.2f, test=%.2f, seed=%s]",
+        out_path.resolve(),
+        size_mb,
+        bundle.val_ratio,
+        bundle.test_ratio,
+        bundle.seed,
     )
     for name, split in (("train", bundle.train), ("val", bundle.val), ("test", bundle.test)):
         aux_str = ""
@@ -1177,9 +1351,14 @@ def main() -> None:
                 for i, col in enumerate(bundle.aux_target_names)
             )
             aux_str = f", aux=({rates})"
-        print(
-            f"  {name:<5}: x={split.x.shape}, y={split.y.shape}, "
-            f"matches={split.meta['match_id'].nunique()}, goal_rate={split.y.mean():.3%}{aux_str}",
+        logger.info(
+            "  %-5s: x=%s, y=%s, matches=%d, goal_rate=%.3f%%%s",
+            name,
+            split.x.shape,
+            split.y.shape,
+            split.meta["match_id"].nunique(),
+            split.y.mean() * 100.0,
+            aux_str,
         )
 
 

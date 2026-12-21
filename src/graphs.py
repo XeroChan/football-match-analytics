@@ -14,11 +14,16 @@ and two 23x23 edge channels: completed passes (``A``) and lost passes (``A_loss`
 from __future__ import annotations
 
 import bisect
-import time
+import logging
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from rich.progress import Progress
+
+from src.logging_utils import create_progress, ensure_logging, progress_task
+
+logger = logging.getLogger(__name__)
 
 PITCH_LENGTH, PITCH_WIDTH = 105.0, 68.0  # metres
 PASS_WINDOW = 5.0  # minutes of passes kept as edges
@@ -51,9 +56,34 @@ SKIPPED_PERIODS = (5, 14, 16)
 # --------------------------------------------------------------------------- #
 # shared helpers
 # --------------------------------------------------------------------------- #
-def load_tables(out_dir: str | Path = "output") -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def load_tables(
+    out_dir: str | Path = "output",
+    *,
+    progress: Progress | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Load events, formations and players tables for every match."""
     out = Path(out_dir)
+    if progress is not None:
+        with progress_task(progress, "Loading combined_events.csv"):
+            events = pd.read_csv(out / "combined" / "combined_events.csv", usecols=EVENT_COLUMNS)
+            events = events[~events["period_value"].isin(SKIPPED_PERIODS)].copy()
+            events["czas"] = events["expanded_minute"] + events["second"].fillna(0) / 60
+        formation_files = sorted(out.glob("*_formations.csv"))
+        with progress_task(progress, "Loading formations CSVs", total=len(formation_files)) as tid:
+            formation_frames = []
+            for path in formation_files:
+                formation_frames.append(pd.read_csv(path))
+                progress.advance(tid, 1)
+        formations = pd.concat(formation_frames, ignore_index=True)
+        player_files = sorted(out.glob("*_players.csv"))
+        with progress_task(progress, "Loading players CSVs", total=len(player_files)) as tid:
+            player_frames = []
+            for path in player_files:
+                player_frames.append(pd.read_csv(path))
+                progress.advance(tid, 1)
+        players = pd.concat(player_frames, ignore_index=True)
+        return events, formations, players
+
     events = pd.read_csv(out / "combined" / "combined_events.csv", usecols=EVENT_COLUMNS)
     events = events[~events["period_value"].isin(SKIPPED_PERIODS)].copy()
     events["czas"] = events["expanded_minute"] + events["second"].fillna(0) / 60
@@ -281,44 +311,49 @@ def build_minute_graphs(
     verbose: bool = True,
 ) -> Path:
     """Snapshot every minute of every match -> ``output/graphs.npz``."""
+    ensure_logging()
     out = Path(out_dir)
-    events, formations, players = load_tables(out)
-    matches = sorted(events["match_id"].unique())
+    target = out / name
+    log_fn = logger.info if verbose else logger.debug
 
     xs, graphs, losses, metas = [], [], [], []
-    start_time = time.time()
-    for number, match_id in enumerate(matches, start=1):
-        match_events = events[events["match_id"] == match_id]
-        last_minute = int(match_events["expanded_minute"].max())
-        minutes = np.arange(1, last_minute + 1, grid)
-        built = _minute_graph(match_id, match_events, formations, players, minutes, window)
-        if built is None:
-            continue
-        x_m, a_m, loss_m, meta_m = built
-        xs.append(x_m)
-        graphs.append(a_m)
-        losses.append(loss_m)
-        metas.append(meta_m)
-        if verbose and (number % 25 == 0 or number == len(matches)):
-            print(
-                f"  [{number}/{len(matches)}] {sum(len(v) for v in metas)} snapshotow"
-                f" | {time.time() - start_time:.0f} s",
-                flush=True,
+    total_snapshots = 0
+    with create_progress(disable=not verbose) as progress:
+        events, formations, players = load_tables(out, progress=progress)
+        matches = sorted(events["match_id"].unique())
+        task_id = progress.add_task("Building minute graphs", total=len(matches), status="")
+        for match_id in matches:
+            match_events = events[events["match_id"] == match_id]
+            last_minute = int(match_events["expanded_minute"].max())
+            minutes = np.arange(1, last_minute + 1, grid)
+            built = _minute_graph(match_id, match_events, formations, players, minutes, window)
+            if built is not None:
+                x_m, a_m, loss_m, meta_m = built
+                xs.append(x_m)
+                graphs.append(a_m)
+                losses.append(loss_m)
+                metas.append(meta_m)
+                total_snapshots += len(meta_m)
+            progress.update(task_id, status=f"{total_snapshots} snapshots")
+            progress.advance(task_id, 1)
+        progress.update(task_id, status="")
+
+        with progress_task(progress, f"Saving {target.name}"):
+            np.savez_compressed(
+                target,
+                X=np.concatenate(xs),
+                A=np.concatenate(graphs),
+                A_loss=np.concatenate(losses),
+                meta=np.concatenate(metas),
             )
 
-    target = out / name
-    np.savez_compressed(
-        target,
-        X=np.concatenate(xs),
-        A=np.concatenate(graphs),
-        A_loss=np.concatenate(losses),
-        meta=np.concatenate(metas),
+    log_fn(
+        "Built minute graphs: matches=%d | snapshots=%d | saved=%s (%.1f MB)",
+        len(xs),
+        total_snapshots,
+        target.name,
+        target.stat().st_size / 1024**2,
     )
-    if verbose:
-        print(
-            f"mecze {len(xs)} | snapshotow {sum(len(v) for v in metas)}"
-            f" | zapisano {target.name} ({target.stat().st_size / 1024**2:.1f} MB)",
-        )
     return target
 
 
@@ -512,53 +547,61 @@ def build_event_graphs(
     With ``match_ids=[1729190]`` and ``save=False`` it returns the arrays for those
     matches instead of writing a file (used for the single-match comparison).
     """
+    ensure_logging()
     out = Path(out_dir)
-    events, formations, players = load_tables(out)
-    events["ma_poz"] = ~((events["x"] == 0) & (events["y"] == 0))
-    if match_ids is None:
-        matches = sorted(events["match_id"].unique())
-    else:
-        matches = list(match_ids)
+    log_fn = logger.info if verbose else logger.debug
 
     if not save:
+        events, formations, players = load_tables(out)
+        events["ma_poz"] = ~((events["x"] == 0) & (events["y"] == 0))
+        matches = sorted(events["match_id"].unique()) if match_ids is None else list(match_ids)
         return [
             _event_match(mid, events, formations, players, window, dense=True) for mid in matches
         ]
 
+    target = out / name
     xs, metas, owners, edges = [], [], [], []
     step_off, edge_off = [0], [0]
-    start_time = time.time()
-    for number, match_id in enumerate(matches, start=1):
-        built = _event_match(match_id, events, formations, players, window, dense=False)
-        xs.append(built["X"])
-        metas.append(built["meta"])
-        owners.append(built["pilka_idx"])
-        edges.extend(built["edges"])
-        step_off.append(step_off[-1] + len(built["X"]))
-        edge_off.append(len(edges))
-        if verbose and (number % 25 == 0 or number == len(matches)):
-            print(
-                f"  [{number}/{len(matches)}] krokow {step_off[-1]} | krawedzi {edge_off[-1]}"
-                f" | {time.time() - start_time:.0f} s",
-                flush=True,
+    with create_progress(disable=not verbose) as progress:
+        events, formations, players = load_tables(out, progress=progress)
+        events["ma_poz"] = ~((events["x"] == 0) & (events["y"] == 0))
+        matches = sorted(events["match_id"].unique()) if match_ids is None else list(match_ids)
+        task_id = progress.add_task("Building event graphs", total=len(matches), status="")
+        for match_id in matches:
+            built = _event_match(match_id, events, formations, players, window, dense=False)
+            xs.append(built["X"])
+            metas.append(built["meta"])
+            owners.append(built["pilka_idx"])
+            edges.extend(built["edges"])
+            step_off.append(step_off[-1] + len(built["X"]))
+            edge_off.append(len(edges))
+            progress.update(
+                task_id,
+                status=f"steps={step_off[-1]} edges={edge_off[-1]}",
+            )
+            progress.advance(task_id, 1)
+        progress.update(task_id, status="")
+
+        with progress_task(progress, f"Saving {target.name}"):
+            np.savez_compressed(
+                target,
+                X=np.concatenate(xs),
+                meta=np.concatenate(metas),
+                pilka_idx=np.concatenate(owners),
+                krawedzie=np.array(edges, dtype=np.float32).reshape(-1, 5),
+                kroki_off=np.array(step_off, dtype=np.int32),
+                krawedzie_off=np.array(edge_off, dtype=np.int32),
+                mecze=np.array(matches, dtype=np.int64),
             )
 
-    target = out / name
-    np.savez_compressed(
-        target,
-        X=np.concatenate(xs),
-        meta=np.concatenate(metas),
-        pilka_idx=np.concatenate(owners),
-        krawedzie=np.array(edges, dtype=np.float32).reshape(-1, 5),
-        kroki_off=np.array(step_off, dtype=np.int32),
-        krawedzie_off=np.array(edge_off, dtype=np.int32),
-        mecze=np.array(matches, dtype=np.int64),
+    log_fn(
+        "Built event graphs: matches=%d | steps=%d | edges=%d | saved=%s (%.1f MB)",
+        len(matches),
+        step_off[-1],
+        edge_off[-1],
+        target.name,
+        target.stat().st_size / 1024**2,
     )
-    if verbose:
-        print(
-            f"mecze {len(matches)} | krokow {step_off[-1]} | krawedzi {edge_off[-1]}"
-            f" | zapisano {target.name} ({target.stat().st_size / 1024**2:.1f} MB)",
-        )
     return target
 
 
@@ -617,86 +660,104 @@ def build_event_dataset(
     verbose: bool = True,
 ) -> Path:
     """Samples (k events back), labels (goal within delta minutes) and a match split."""
+    ensure_logging()
     out = Path(out_dir)
-    graphs = np.load(out / "graphs_events.npz")
-    meta = graphs["meta"]
-    step_offsets = graphs["kroki_off"]
-    edges = graphs["krawedzie"]
-    n = len(meta)
-
-    goal_times = _goal_times(out)
-    y_home = np.zeros(n, dtype=np.float32)
-    y_away = np.zeros(n, dtype=np.float32)
-    for side, labels in (("home", y_home), ("away", y_away)):
-        for match_id, times in goal_times[side].items():
-            rows = meta[:, 0] == match_id
-            clock = meta[rows, 2]
-            labels[rows] = (
-                np.searchsorted(times, clock + delta, side="right")
-                > np.searchsorted(times, clock, side="right")
-            ).astype(np.float32)
-
-    regular = np.isin(meta[:, 1], [1, 2])
-    last_minute = np.zeros(n)
-    local = np.zeros(n, dtype=np.int64)
-    for m in range(len(step_offsets) - 1):
-        start, end = step_offsets[m], step_offsets[m + 1]
-        local[start:end] = np.arange(end - start)
-        for half in (1, 2):
-            rows = meta[start:end, 1] == half
-            if rows.any():
-                last_minute[start:end][rows] = meta[start:end, 2][rows].max()
-    full_window = meta[:, 2] + delta <= last_minute
-
-    source_local = np.clip(local - (k - 1), 0, None)
-    source_global = np.zeros(n, dtype=np.int64)
-    for m in range(len(step_offsets) - 1):
-        start, end = step_offsets[m], step_offsets[m + 1]
-        source_global[start:end] = start + source_local[start:end]
-    has_history = local >= k - 1
-    same_half = meta[source_global, 1] == meta[:, 1]
-    every = local % step == 0
-
-    keep = regular & full_window & has_history & same_half & every
-    idx = np.nonzero(keep)[0]
-
-    match_ids = meta[idx, 0]
-    rng = np.random.default_rng(seed)
-    unique_matches = np.unique(match_ids)
-    rng.shuffle(unique_matches)
-    n_test = int(len(unique_matches) * test)
-    n_val = int(len(unique_matches) * val)
-    test_matches = set(unique_matches[:n_test].tolist())
-    val_matches = set(unique_matches[n_test : n_test + n_val].tolist())
-    mask_test = np.isin(match_ids, list(test_matches))
-    mask_val = np.isin(match_ids, list(val_matches))
-    mask_train = ~(mask_test | mask_val)
-
-    window_start = _window_starts(meta, step_offsets)
-    match_of_edge = np.repeat(np.arange(len(step_offsets) - 1), np.diff(graphs["krawedzie_off"]))
-    global_steps = edges[:, 1] + step_offsets[match_of_edge]
-    edges_per_step = np.bincount(global_steps.astype(np.int64), minlength=n + 1)
-    edge_off = np.zeros(n + 1, dtype=np.int64)
-    edge_off[1:] = np.cumsum(edges_per_step[:n])
-
     target = out / name
-    np.savez_compressed(
-        target,
-        idx=idx.astype(np.int32),
-        y_home=y_home[idx],
-        y_away=y_away[idx],
-        mask_train=mask_train.astype(np.uint8),
-        mask_val=mask_val.astype(np.uint8),
-        mask_test=mask_test.astype(np.uint8),
-        pocz_okna=window_start.astype(np.int32),
-        edge_off_krok=edge_off.astype(np.int32),
-        ustawienia=np.array([k, delta, step, PASS_WINDOW]),
+    log_fn = logger.info if verbose else logger.debug
+
+    with create_progress(disable=not verbose) as progress:
+        with progress_task(progress, "Loading graphs_events.npz"):
+            graphs = np.load(out / "graphs_events.npz")
+            meta = graphs["meta"]
+            step_offsets = graphs["kroki_off"]
+            edges = graphs["krawedzie"]
+            n = len(meta)
+            goal_times = _goal_times(out)
+
+        with progress_task(progress, "Computing labels and splits"):
+            y_home = np.zeros(n, dtype=np.float32)
+            y_away = np.zeros(n, dtype=np.float32)
+            for side, labels in (("home", y_home), ("away", y_away)):
+                for match_id, times in goal_times[side].items():
+                    rows = meta[:, 0] == match_id
+                    clock = meta[rows, 2]
+                    labels[rows] = (
+                        np.searchsorted(times, clock + delta, side="right")
+                        > np.searchsorted(times, clock, side="right")
+                    ).astype(np.float32)
+
+            regular = np.isin(meta[:, 1], [1, 2])
+            last_minute = np.zeros(n)
+            local = np.zeros(n, dtype=np.int64)
+            for m in range(len(step_offsets) - 1):
+                start, end = step_offsets[m], step_offsets[m + 1]
+                local[start:end] = np.arange(end - start)
+                for half in (1, 2):
+                    rows = meta[start:end, 1] == half
+                    if rows.any():
+                        last_minute[start:end][rows] = meta[start:end, 2][rows].max()
+            full_window = meta[:, 2] + delta <= last_minute
+
+            source_local = np.clip(local - (k - 1), 0, None)
+            source_global = np.zeros(n, dtype=np.int64)
+            for m in range(len(step_offsets) - 1):
+                start, end = step_offsets[m], step_offsets[m + 1]
+                source_global[start:end] = start + source_local[start:end]
+            has_history = local >= k - 1
+            same_half = meta[source_global, 1] == meta[:, 1]
+            every = local % step == 0
+
+            keep = regular & full_window & has_history & same_half & every
+            idx = np.nonzero(keep)[0]
+
+            match_ids = meta[idx, 0]
+            rng = np.random.default_rng(seed)
+            unique_matches = np.unique(match_ids)
+            rng.shuffle(unique_matches)
+            n_test = int(len(unique_matches) * test)
+            n_val = int(len(unique_matches) * val)
+            test_matches = set(unique_matches[:n_test].tolist())
+            val_matches = set(unique_matches[n_test : n_test + n_val].tolist())
+            mask_test = np.isin(match_ids, list(test_matches))
+            mask_val = np.isin(match_ids, list(val_matches))
+            mask_train = ~(mask_test | mask_val)
+
+            window_start = _window_starts(meta, step_offsets)
+            match_of_edge = np.repeat(
+                np.arange(len(step_offsets) - 1),
+                np.diff(graphs["krawedzie_off"]),
+            )
+            global_steps = edges[:, 1] + step_offsets[match_of_edge]
+            edges_per_step = np.bincount(global_steps.astype(np.int64), minlength=n + 1)
+            edge_off = np.zeros(n + 1, dtype=np.int64)
+            edge_off[1:] = np.cumsum(edges_per_step[:n])
+
+        with progress_task(progress, f"Saving {target.name}"):
+            np.savez_compressed(
+                target,
+                idx=idx.astype(np.int32),
+                y_home=y_home[idx],
+                y_away=y_away[idx],
+                mask_train=mask_train.astype(np.uint8),
+                mask_val=mask_val.astype(np.uint8),
+                mask_test=mask_test.astype(np.uint8),
+                pocz_okna=window_start.astype(np.int32),
+                edge_off_krok=edge_off.astype(np.int32),
+                ustawienia=np.array([k, delta, step, PASS_WINDOW]),
+            )
+
+    n_train = len(unique_matches) - n_test - n_val
+    log_fn(
+        "Built event dataset: samples=%d | train=%d (%d matches) | val=%d (%d) | "
+        "test=%d (%d) | saved=%s (%.1f MB)",
+        len(idx),
+        int(mask_train.sum()),
+        n_train,
+        int(mask_val.sum()),
+        n_val,
+        int(mask_test.sum()),
+        n_test,
+        target.name,
+        target.stat().st_size / 1024**2,
     )
-    if verbose:
-        n_train = len(unique_matches) - n_test - n_val
-        print(
-            f"probek {len(idx)} | train {int(mask_train.sum())} ({n_train} meczow)"
-            f" | val {int(mask_val.sum())} ({n_val}) | test {int(mask_test.sum())} ({n_test})"
-            f" | zapisano {target.name} ({target.stat().st_size / 1024**2:.1f} MB)",
-        )
     return target

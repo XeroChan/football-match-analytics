@@ -8,7 +8,7 @@ matplotlib
 seaborn
 numpy
 pytest
-ruff
+ruff==0.17.8
 requests
 pyyaml
 playwright

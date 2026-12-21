@@ -11,3 +11,6 @@ output/
 !config/match_ids.json
 *.csv
 *.npz
+
+# Ignored powershell scripts
+*.ps1

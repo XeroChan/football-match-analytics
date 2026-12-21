@@ -8,5 +8,6 @@ __pycache__
 data/
 output/
 *.json
+!config/match_ids.json
 *.csv
 *.npz

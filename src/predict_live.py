@@ -57,6 +57,12 @@ import numpy as np
 import pandas as pd
 from scipy.special import expit
 
+from src.logging_utils import (
+    add_logging_args,
+    create_progress,
+    progress_task,
+    setup_logging,
+)
 from src.lstm_config import load_lstm_config, resolve_project_path
 from src.lstm_data import build_minute_panel_from_frames
 from src.parser import parse_match
@@ -771,6 +777,7 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run Chrome in headless mode (visible mode is recommended to avoid Cloudflare).",
     )
+    add_logging_args(cli)
     return cli.parse_args(argv)
 
 
@@ -801,7 +808,11 @@ def _run_live(
     with WhoScoredScraper(headless=args.headless) as scraper:
         while True:
             try:
-                raw_data = scraper.scrape_match(match_id)
+                with (
+                    create_progress(transient=True, disable=args.quiet) as progress,
+                    progress_task(progress, f"Scraping live match {match_id}"),
+                ):
+                    raw_data = scraper.scrape_match(match_id)
                 if args.history and not args.watch:
                     hist = predict_match_history(raw_data, predict_fn, ckpt)
                     print(hist.to_string(index=False))
@@ -818,17 +829,15 @@ def _run_live(
 
             if not args.watch:
                 break
-            time.sleep(max(10, args.interval))
+            wait_seconds = max(10, args.interval)
+            logger.info("Next live poll in %ds...", wait_seconds)
+            time.sleep(wait_seconds)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     """CLI entry point for ``python -m src.predict_live``."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-8s | %(message)s",
-        datefmt="%H:%M:%S",
-    )
     args = parse_cli_args(argv)
+    setup_logging(verbose=args.verbose, quiet=args.quiet)
     predict_fn, ckpt = load_lstm_checkpoint(args.model)
 
     if args.from_json:

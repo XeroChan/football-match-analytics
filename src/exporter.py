@@ -93,7 +93,7 @@ class MatchDataExporter:
         if overwrite or not json_path.exists():
             with json_path.open("w", encoding="utf-8") as f:
                 json.dump(match_data, f, ensure_ascii=False, indent=2)
-            logger.info("Saved raw match JSON backup to: %s", json_path)
+            logger.debug("Saved raw match JSON backup to: %s", json_path)
         else:
             logger.debug("Raw match JSON backup already exists at: %s", json_path)
         return json_path
@@ -119,7 +119,7 @@ class MatchDataExporter:
             csv_path = csv_dir / f"{prefix}_{table_name}.csv"
             df.to_csv(csv_path, index=False, encoding="utf-8-sig")
             csv_files[table_name] = csv_path
-            logger.info(
+            logger.debug(
                 "Saved %s CSV (%d rows, %d cols) to: %s",
                 table_name,
                 len(df),
@@ -166,5 +166,11 @@ class MatchDataExporter:
         combined_dataset = ParsedMatchDataset.combine(datasets)
         exported = ExportedFiles(
             csv_files=self._write_tables(combined_dataset, prefix, self.combined_dir),
+        )
+        logger.info(
+            "Exported combined dataset (%d match(es), %d table(s)) to %s",
+            len(datasets),
+            len(exported.csv_files),
+            self.combined_dir,
         )
         return combined_dataset, exported

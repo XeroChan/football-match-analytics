@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -11,6 +12,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeIs
+
+from src.logging_utils import (
+    add_logging_args,
+    create_progress,
+    ensure_logging,
+    setup_logging,
+)
+
+logger = logging.getLogger(__name__)
 
 StageSpec = int | Sequence[int] | Mapping[str, int]
 
@@ -642,6 +652,73 @@ def format_comparison_report(rows: Sequence[SeasonComparison]) -> str:
     return "\n".join(lines)
 
 
+def _count_stage_month_requests(
+    stages: Mapping[str, Mapping[str, StageSpec]],
+    months: Sequence[str] | Mapping[tuple[str, str], Sequence[str]],
+) -> int:
+    """Count total WhoScored tournament-month HTTP requests to perform."""
+    total = 0
+    for league, seasons in stages.items():
+        for season, raw_stage in seasons.items():
+            stage_months = months[(league, season)] if isinstance(months, Mapping) else months
+            total += len(normalize_stage_ids(raw_stage)) * len(stage_months)
+    return total
+
+
+def _fetch_stage_month(
+    page: Any,
+    stage_id: int,
+    month: str,
+    sel_ids: set[int],
+    all_ids: set[int],
+    *,
+    only_finished: bool,
+    cutoff: datetime | None,
+) -> None:
+    """Fetch one tournament-month JSON payload and update ID sets in place."""
+    url = (
+        f"https://www.whoscored.com/tournaments/{stage_id}/data/"
+        f"?d={month}&isAggregate=false"
+    )
+    try:
+        data = page.evaluate(_FETCH_JS, url)
+        if isinstance(data, dict) and "__error" in data:
+            logger.warning("stageId=%s [%s] HTTP %s", stage_id, month, data["__error"])
+        elif isinstance(data, Mapping):
+            before = len(sel_ids)
+            sel_ids.update(
+                extract_stage_match_ids(
+                    data,
+                    stage_id,
+                    only_finished=only_finished,
+                    now_utc=cutoff,
+                ),
+            )
+            all_ids.update(
+                extract_stage_match_ids(
+                    data,
+                    stage_id,
+                    only_finished=False,
+                ),
+            )
+            logger.debug(
+                "stageId=%s [%s] +%d (total: %d)",
+                stage_id,
+                month,
+                len(sel_ids) - before,
+                len(sel_ids),
+            )
+        else:
+            logger.warning(
+                "stageId=%s [%s] Unexpected response: %s",
+                stage_id,
+                month,
+                type(data).__name__,
+            )
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
+        logger.error("stageId=%s [%s] %s", stage_id, month, exc)
+
+
 def scrape_match_ids_with_totals(
     stages: Mapping[str, Mapping[str, StageSpec]],
     months: Sequence[str] | Mapping[tuple[str, str], Sequence[str]],
@@ -651,13 +728,17 @@ def scrape_match_ids_with_totals(
     league_delay: float = 1.5,
     only_finished: bool = True,
     now_utc: datetime | None = None,
+    show_progress: bool = True,
 ) -> tuple[dict[str, dict[str, list[int]]], dict[str, dict[str, list[int]]]]:
     """Fetch selected and total WhoScored match IDs in a single CDP pass."""
     from playwright.sync_api import sync_playwright
 
+    ensure_logging()
     cutoff = now_utc if now_utc is not None else (datetime.now(UTC) if only_finished else None)
     selected_results: dict[str, dict[str, list[int]]] = {}
     all_results: dict[str, dict[str, list[int]]] = {}
+    total_requests = _count_stage_month_requests(stages, months)
+
     with sync_playwright() as playwright:
         try:
             browser = playwright.chromium.connect_over_cdp(cdp_url)
@@ -669,55 +750,46 @@ def scrape_match_ids_with_totals(
             ) from exc
         page = _find_whoscored_page(browser)
 
-        for league, seasons in stages.items():
-            selected_results[league] = {}
-            all_results[league] = {}
-            for season, raw_stage in seasons.items():
-                stage_ids = normalize_stage_ids(raw_stage)
-                stage_months = months[(league, season)] if isinstance(months, Mapping) else months
-                sel_ids: set[int] = set()
-                all_ids: set[int] = set()
-                for stage_id in stage_ids:
-                    print(f"\n=== {league} | {season} (stageId={stage_id}) ===")
-                    for month in stage_months:
-                        url = (
-                            f"https://www.whoscored.com/tournaments/{stage_id}/data/"
-                            f"?d={month}&isAggregate=false"
-                        )
-                        try:
-                            data = page.evaluate(_FETCH_JS, url)
-                            if isinstance(data, dict) and "__error" in data:
-                                print(f"  [{month}] HTTP {data['__error']}")
-                            elif isinstance(data, Mapping):
-                                before = len(sel_ids)
-                                sel_ids.update(
-                                    extract_stage_match_ids(
-                                        data,
-                                        stage_id,
-                                        only_finished=only_finished,
-                                        now_utc=cutoff,
-                                    ),
-                                )
-                                all_ids.update(
-                                    extract_stage_match_ids(
-                                        data,
-                                        stage_id,
-                                        only_finished=False,
-                                    ),
-                                )
-                                print(
-                                    f"  [{month}] +{len(sel_ids) - before} (total: {len(sel_ids)})",
-                                )
-                            else:
-                                print(f"  [{month}] Unexpected response: {type(data).__name__}")
-                        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
-                            print(f"  [{month}] {exc}")
-                        if month_delay > 0:
-                            time.sleep(month_delay)
-                selected_results[league][season] = sorted(sel_ids)
-                all_results[league][season] = sorted(all_ids)
-                if league_delay > 0:
-                    time.sleep(league_delay)
+        with create_progress(disable=not show_progress) as progress:
+            task_id = progress.add_task(
+                "Scraping WhoScored match IDs",
+                total=total_requests,
+                status="",
+            )
+            for league, seasons in stages.items():
+                selected_results[league] = {}
+                all_results[league] = {}
+                for season, raw_stage in seasons.items():
+                    stage_ids = normalize_stage_ids(raw_stage)
+                    stage_months = (
+                        months[(league, season)] if isinstance(months, Mapping) else months
+                    )
+                    sel_ids: set[int] = set()
+                    all_ids: set[int] = set()
+                    for stage_id in stage_ids:
+                        logger.debug("Scraping %s | %s (stageId=%s)", league, season, stage_id)
+                        for month in stage_months:
+                            progress.update(
+                                task_id,
+                                status=f"{league} {season} [{month}] (total={len(sel_ids)})",
+                            )
+                            _fetch_stage_month(
+                                page,
+                                stage_id,
+                                month,
+                                sel_ids,
+                                all_ids,
+                                only_finished=only_finished,
+                                cutoff=cutoff,
+                            )
+                            progress.advance(task_id, 1)
+                            if month_delay > 0:
+                                time.sleep(month_delay)
+                    selected_results[league][season] = sorted(sel_ids)
+                    all_results[league][season] = sorted(all_ids)
+                    if league_delay > 0:
+                        time.sleep(league_delay)
+            progress.update(task_id, status="")
     return selected_results, all_results
 
 
@@ -730,6 +802,7 @@ def scrape_match_ids(
     league_delay: float = 1.5,
     only_finished: bool = True,
     now_utc: datetime | None = None,
+    show_progress: bool = True,
 ) -> dict[str, dict[str, list[int]]]:
     """Fetch WhoScored match IDs over an existing Chromium CDP session (lazy Playwright import)."""
     selected, _ = scrape_match_ids_with_totals(
@@ -740,6 +813,7 @@ def scrape_match_ids(
         league_delay=league_delay,
         only_finished=only_finished,
         now_utc=now_utc,
+        show_progress=show_progress,
     )
     return selected
 
@@ -768,12 +842,14 @@ def _parse_cli_args() -> argparse.Namespace:
     )
     cli.add_argument("--month-delay", type=float, default=0.6, help="Delay between months (s).")
     cli.add_argument("--league-delay", type=float, default=1.5, help="Delay between leagues (s).")
+    add_logging_args(cli)
     return cli.parse_args()
 
 
 def main() -> None:
     """CLI entry point for scraping and merging WhoScored match IDs."""
     args = _parse_cli_args()
+    setup_logging(verbose=args.verbose, quiet=args.quiet)
     only_finished = not args.include_upcoming
     now_utc = datetime.now(UTC)
     max_month = now_utc.strftime("%Y%m") if only_finished else None
@@ -811,9 +887,10 @@ def main() -> None:
         league_delay=args.league_delay,
         only_finished=only_finished,
         now_utc=now_utc,
+        show_progress=not args.quiet,
     )
     comparison = compare_match_ids(existing, incoming, remote_all)
-    print("\n" + format_comparison_report(comparison))
+    print(format_comparison_report(comparison))
 
     merged, added = merge_match_ids(existing, incoming)
     total = sum(len(ids) for seasons in merged.values() for ids in seasons.values())
@@ -821,10 +898,10 @@ def main() -> None:
 
     if args.dry_run or args.check:
         label = "Check" if args.check else "Dry run"
-        print(f"\n{label}: +{new_total} new (would total: {total})")
+        logger.info("%s: +%d new (would total: %d)", label, new_total, total)
         return
     saved_path = save_match_ids(merged, args.output)
-    print(f"\nSaved {total} (+{new_total}) to {saved_path}")
+    logger.info("Saved %d (+%d) to %s", total, new_total, saved_path)
 
 
 MATCH_IDS_BY_SEASON: dict[str, dict[str, list[int]]] = (

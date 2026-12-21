@@ -5,16 +5,46 @@ from __future__ import annotations
 import argparse
 import difflib
 import html as html_lib
+import logging
 import re
 import time
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
 import requests
+from rich.progress import Progress
 
+from src.logging_utils import (
+    add_logging_args,
+    create_progress,
+    ensure_logging,
+    progress_task,
+    setup_logging,
+)
 from src.lstm_config import load_lstm_config, resolve_project_path
+
+logger = logging.getLogger(__name__)
+_PROGRESS_BATCH_SIZE = 32
+
+
+@contextmanager
+def _maybe_progress(
+    progress: Progress | None,
+    show_progress: bool,
+) -> Generator[Progress | None]:
+    """Yield an existing progress bar, create a scoped one, or yield ``None``."""
+    if progress is not None:
+        yield progress
+        return
+    if not show_progress:
+        yield None
+        return
+    with create_progress() as scoped:
+        yield scoped
+
 
 CLUBELO_BASE_URL = "https://clubelo.com"
 REQUEST_HEADERS = {
@@ -62,8 +92,10 @@ COUNTRY_NAME_TO_CLUBELO_CODES: dict[str, tuple[str, ...]] = {
     "Scotland": ("SCO",),
     "Serbia": ("SRB",),
     "Spain": ("ESP",),
+    "Spagna": ("ESP",),
     "Switzerland": ("SUI",),
     "Turkey": ("TUR",),
+    "İngiltere": ("ENG",),
     "USA": ("USA",),
     "Ukraine": ("UKR",),
     "Wales": ("ENG", "WAL"),
@@ -168,8 +200,10 @@ TEAM_NAME_ALIASES: dict[str, str] = {
     "realsociedad": "sociedad",
     "celtavigo": "celta",
     "deportivoalaves": "alaves",
+    "deportivo": "depor",
     "racingsantander": "santander",
     "realoviedo": "oviedo",
+    "realvalladolid": "valladolid",
     # Italy
     "acmilan": "milan",
     "inter": "internazionale",
@@ -332,11 +366,18 @@ def expected_home_win_prob(home_elo: float, away_elo: float) -> float:
     return 1.0 / (1.0 + 10.0 ** ((away_elo - home_elo) / 400.0))
 
 
-def load_match_metadata(data_dir: Path | str = "output") -> pd.DataFrame:
+def load_match_metadata(
+    data_dir: Path | str = "output",
+    *,
+    show_progress: bool = False,
+    progress: Progress | None = None,
+) -> pd.DataFrame:
     """Load unique match metadata rows and derive leak-free ``elo_date = start_date - 1d``.
 
     Args:
         data_dir: Directory containing ``match_*_metadata.csv`` or ``combined/``.
+        show_progress: Display a progress bar when loading multiple per-match CSV files.
+        progress: Optional caller-managed Rich ``Progress`` instance.
 
     Returns:
         DataFrame sorted by ``match_id`` with parsed ``start_date`` and ``elo_date``.
@@ -344,7 +385,19 @@ def load_match_metadata(data_dir: Path | str = "output") -> pd.DataFrame:
     root = Path(data_dir)
     per_match = sorted(root.glob("match_*_metadata.csv"))
     if per_match:
-        frames = [pd.read_csv(path, usecols=list(METADATA_COLS)) for path in per_match]
+        with _maybe_progress(progress, show_progress) as active_progress:
+            if active_progress is not None:
+                with progress_task(
+                    active_progress,
+                    "Loading match metadata",
+                    total=len(per_match),
+                ) as task_id:
+                    frames = []
+                    for path in per_match:
+                        frames.append(pd.read_csv(path, usecols=list(METADATA_COLS)))
+                        active_progress.advance(task_id, 1)
+            else:
+                frames = [pd.read_csv(path, usecols=list(METADATA_COLS)) for path in per_match]
         meta = pd.concat(frames, ignore_index=True)
     else:
         combined = root / "combined" / "combined_metadata.csv"
@@ -594,14 +647,14 @@ def match_club_in_directory(
     if not exact_map:
         return None, None, "country_empty"
 
-    if norm_key in exact_map:
-        club, slug = exact_map[norm_key]
-        return club, slug, "exact"
-
     alias_key = TEAM_NAME_ALIASES.get(norm_key)
     if alias_key is not None and alias_key in exact_map:
         club, slug = exact_map[alias_key]
         return club, slug, "alias"
+
+    if norm_key in exact_map:
+        club, slug = exact_map[norm_key]
+        return club, slug, "exact"
 
     stripped_key = _strip_club_affixes(team_name)
     if stripped_key in stripped_map:
@@ -625,6 +678,8 @@ def build_match_elo_table(
     cache_dir: Path | str = "output/elo_cache",
     delay_seconds: float = 0.05,
     allow_network: bool = True,
+    *,
+    show_progress: bool = True,
 ) -> pd.DataFrame:
     """Build and save leak-free pre-match ClubElo ratings for every scraped match.
 
@@ -634,120 +689,143 @@ def build_match_elo_table(
         cache_dir: Cache root storing ``club_directory.csv`` and ``clubs/<slug>.csv``.
         delay_seconds: Pause in seconds between HTTP requests for uncached pages.
         allow_network: When ``False``, relies exclusively on cached local files.
+        show_progress: Display Rich progress bars across loading, fetching, and matching.
 
     Returns:
         DataFrame with pre-kickoff Elo/Golo ratings and matching diagnostics per match.
     """
-    meta = load_match_metadata(data_dir)
-    session = requests.Session()
-    try:
-        directory_df = fetch_club_directory(
-            cache_dir=cache_dir,
-            session=session,
-            delay_seconds=delay_seconds,
-            allow_network=allow_network,
-        )
-
-        team_pairs = sorted(
-            {
-                (str(r.home_country_name), str(r.home_team_name))
-                for r in meta.itertuples(index=False)
-            }
-            | {
-                (str(r.away_country_name), str(r.away_team_name))
-                for r in meta.itertuples(index=False)
-            },
-        )
-        team_matches = {
-            pair: match_club_in_directory(pair[1], pair[0], directory_df) for pair in team_pairs
-        }
-
-        unique_slugs = sorted({val[1] for val in team_matches.values() if val[1] is not None})
-        print(
-            f"[elo] Matched {len(unique_slugs)} unique ClubElo clubs across "
-            f"{len(team_pairs)} scraped teams; loading histories...",
-        )
-        histories: dict[str, pd.DataFrame] = {}
-        for idx, slug in enumerate(unique_slugs, start=1):
-            histories[slug] = fetch_club_history(
-                slug=slug,
-                cache_dir=cache_dir,
-                session=session,
-                delay_seconds=delay_seconds,
-                allow_network=allow_network,
-            )
-            if idx % 25 == 0 or idx == len(unique_slugs):
-                print(f"[elo] Histories ready: {idx}/{len(unique_slugs)}", flush=True)
-    finally:
-        session.close()
-
+    ensure_logging()
     rows: list[dict[str, object]] = []
-    for row in meta.itertuples(index=False):
-        elo_date = str(row.elo_date)
-        h_name = str(row.home_team_name)
-        h_country = str(row.home_country_name)
-        a_name = str(row.away_team_name)
-        a_country = str(row.away_country_name)
+    with create_progress(disable=not show_progress) as progress:
+        meta = load_match_metadata(data_dir, progress=progress)
+        session = requests.Session()
+        try:
+            with progress_task(progress, "Loading ClubElo directory"):
+                directory_df = fetch_club_directory(
+                    cache_dir=cache_dir,
+                    session=session,
+                    delay_seconds=delay_seconds,
+                    allow_network=allow_network,
+                )
 
-        h_club, h_slug, h_method = team_matches[(h_country, h_name)]
-        a_club, a_slug, a_method = team_matches[(a_country, a_name)]
+            team_pairs = sorted(
+                {
+                    (str(r.home_country_name), str(r.home_team_name))
+                    for r in meta.itertuples(index=False)
+                }
+                | {
+                    (str(r.away_country_name), str(r.away_team_name))
+                    for r in meta.itertuples(index=False)
+                },
+            )
+            team_matches = {
+                pair: match_club_in_directory(pair[1], pair[0], directory_df) for pair in team_pairs
+            }
 
-        h_elo, h_golo, h_asof = (
-            lookup_rating_asof(histories[h_slug], elo_date)
-            if h_slug is not None
-            else (None, None, None)
-        )
-        a_elo, a_golo, a_asof = (
-            lookup_rating_asof(histories[a_slug], elo_date)
-            if a_slug is not None
-            else (None, None, None)
-        )
+            unique_slugs = sorted({val[1] for val in team_matches.values() if val[1] is not None})
+            logger.info(
+                "Matched %d unique ClubElo clubs across %d scraped teams; loading histories...",
+                len(unique_slugs),
+                len(team_pairs),
+            )
+            histories: dict[str, pd.DataFrame] = {}
+            hist_task = progress.add_task(
+                "Fetching ClubElo histories",
+                total=len(unique_slugs),
+                status="",
+            )
+            for slug in unique_slugs:
+                progress.update(hist_task, status=slug)
+                histories[slug] = fetch_club_history(
+                    slug=slug,
+                    cache_dir=cache_dir,
+                    session=session,
+                    delay_seconds=delay_seconds,
+                    allow_network=allow_network,
+                )
+                progress.advance(hist_task, 1)
+            progress.update(hist_task, status="")
+        finally:
+            session.close()
 
-        has_both = h_elo is not None and a_elo is not None
-        elo_diff = round(h_elo - a_elo, 2) if has_both else None
-        golo_diff = (
-            round(h_golo - a_golo, 4) if (h_golo is not None and a_golo is not None) else None
+        resolve_task = progress.add_task(
+            "Resolving match Elo ratings",
+            total=len(meta),
+            status="",
         )
-        exp_home = round(expected_home_win_prob(h_elo, a_elo), 4) if has_both else None
+        pending = 0
+        for row in meta.itertuples(index=False):
+            elo_date = str(row.elo_date)
+            h_name = str(row.home_team_name)
+            h_country = str(row.home_country_name)
+            a_name = str(row.away_team_name)
+            a_country = str(row.away_country_name)
 
-        rows.append(
-            {
-                "match_id": int(row.match_id),
-                "start_date": str(row.start_date),
-                "elo_date": elo_date,
-                "home_team_name": h_name,
-                "home_country": h_country,
-                "home_clubelo_name": h_club,
-                "home_clubelo_slug": h_slug,
-                "home_elo": _round_or_none(h_elo, 2),
-                "home_golo": _round_or_none(h_golo, 4),
-                "home_elo_asof_date": h_asof,
-                "home_match_method": h_method,
-                "away_team_name": a_name,
-                "away_country": a_country,
-                "away_clubelo_name": a_club,
-                "away_clubelo_slug": a_slug,
-                "away_elo": _round_or_none(a_elo, 2),
-                "away_golo": _round_or_none(a_golo, 4),
-                "away_elo_asof_date": a_asof,
-                "away_match_method": a_method,
-                "elo_diff": elo_diff,
-                "golo_diff": golo_diff,
-                "home_expected_win": exp_home,
-                "has_both_elo": has_both,
-            },
-        )
+            h_club, h_slug, h_method = team_matches[(h_country, h_name)]
+            a_club, a_slug, a_method = team_matches[(a_country, a_name)]
+
+            h_elo, h_golo, h_asof = (
+                lookup_rating_asof(histories[h_slug], elo_date)
+                if h_slug is not None
+                else (None, None, None)
+            )
+            a_elo, a_golo, a_asof = (
+                lookup_rating_asof(histories[a_slug], elo_date)
+                if a_slug is not None
+                else (None, None, None)
+            )
+
+            has_both = h_elo is not None and a_elo is not None
+            elo_diff = round(h_elo - a_elo, 2) if has_both else None
+            golo_diff = (
+                round(h_golo - a_golo, 4) if (h_golo is not None and a_golo is not None) else None
+            )
+            exp_home = round(expected_home_win_prob(h_elo, a_elo), 4) if has_both else None
+
+            rows.append(
+                {
+                    "match_id": int(row.match_id),
+                    "start_date": str(row.start_date),
+                    "elo_date": elo_date,
+                    "home_team_name": h_name,
+                    "home_country": h_country,
+                    "home_clubelo_name": h_club,
+                    "home_clubelo_slug": h_slug,
+                    "home_elo": _round_or_none(h_elo, 2),
+                    "home_golo": _round_or_none(h_golo, 4),
+                    "home_elo_asof_date": h_asof,
+                    "home_match_method": h_method,
+                    "away_team_name": a_name,
+                    "away_country": a_country,
+                    "away_clubelo_name": a_club,
+                    "away_clubelo_slug": a_slug,
+                    "away_elo": _round_or_none(a_elo, 2),
+                    "away_golo": _round_or_none(a_golo, 4),
+                    "away_elo_asof_date": a_asof,
+                    "away_match_method": a_method,
+                    "elo_diff": elo_diff,
+                    "golo_diff": golo_diff,
+                    "home_expected_win": exp_home,
+                    "has_both_elo": has_both,
+                },
+            )
+            pending += 1
+            if pending >= _PROGRESS_BATCH_SIZE:
+                progress.advance(resolve_task, pending)
+                pending = 0
+        if pending > 0:
+            progress.advance(resolve_task, pending)
 
     out_df = pd.DataFrame(rows)
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_df.to_csv(out_file, index=False, encoding="utf-8")
-    _print_coverage_report(out_df, out_file)
+    _log_coverage_report(out_df, out_file)
     return out_df
 
 
-def _print_coverage_report(out_df: pd.DataFrame, out_file: Path) -> None:
-    """Print coverage statistics and any unmatched club names."""
+def _log_coverage_report(out_df: pd.DataFrame, out_file: Path) -> None:
+    """Log coverage statistics and any unmatched club names."""
     total = len(out_df)
     both_ok = int(out_df["has_both_elo"].sum())
     pct_all = (100.0 * both_ok / total) if total else 0.0
@@ -759,9 +837,15 @@ def _print_coverage_report(out_df: pd.DataFrame, out_file: Path) -> None:
     club_ok = int((club_matches & out_df["has_both_elo"]).sum())
     pct_clubs = (100.0 * club_ok / club_total) if club_total else 0.0
 
-    print(
-        f"[elo] Saved '{out_file}': {both_ok}/{total} matches with both Elo ({pct_all:.1f}%) "
-        f"| Club matches: {club_ok}/{club_total} ({pct_clubs:.1f}%)",
+    logger.info(
+        "Saved '%s': %d/%d matches with both Elo (%.1f%%) | Club matches: %d/%d (%.1f%%)",
+        out_file,
+        both_ok,
+        total,
+        pct_all,
+        club_ok,
+        club_total,
+        pct_clubs,
     )
 
     unmatched_teams: set[tuple[str, str, str]] = set()
@@ -794,15 +878,16 @@ def _print_coverage_report(out_df: pd.DataFrame, out_file: Path) -> None:
         )
 
     if unmatched_teams:
-        print(f"[elo] Unmatched teams ({len(unmatched_teams)}):")
+        logger.warning("Unmatched teams (%d):", len(unmatched_teams))
         for country, team, method in sorted(unmatched_teams):
-            print(f"  - [{country}] {team} ({method})")
+            logger.warning("  - [%s] %s (%s)", country, team, method)
     if no_history_teams:
-        print(
-            f"[elo] Matched teams missing pre-match history ({len(no_history_teams)}):",
+        logger.warning(
+            "Matched teams missing pre-match history (%d):",
+            len(no_history_teams),
         )
         for country, team, slug in sorted(no_history_teams):
-            print(f"  - [{country}] {team} (slug={slug})")
+            logger.warning("  - [%s] %s (slug=%s)", country, team, slug)
 
 
 def _parse_cli_args() -> argparse.Namespace:
@@ -836,12 +921,14 @@ def _parse_cli_args() -> argparse.Namespace:
         action="store_true",
         help="Use only locally cached HTML/CSV files without HTTP requests.",
     )
+    add_logging_args(parser)
     return parser.parse_args()
 
 
 def main() -> None:
     """CLI entry point for generating ``output/match_elo.csv``."""
     args = _parse_cli_args()
+    setup_logging(verbose=args.verbose, quiet=args.quiet)
     cfg = load_lstm_config()
     data_dir = (
         Path(args.data_dir) if args.data_dir is not None else resolve_project_path(cfg.data_dir)
@@ -856,6 +943,7 @@ def main() -> None:
         cache_dir=cache_dir,
         delay_seconds=args.delay,
         allow_network=not args.no_network,
+        show_progress=not args.quiet,
     )
 
 

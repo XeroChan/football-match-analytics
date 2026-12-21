@@ -27,6 +27,13 @@ from time import sleep
 from typing import Any
 
 from src.exporter import ExportedFiles, MatchDataExporter
+from src.logging_utils import (
+    add_logging_args,
+    create_progress,
+    ensure_logging,
+    progress_task,
+    setup_logging,
+)
 from src.match_ids import DEFAULT_MATCH_IDS, MATCH_IDS_BY_SEASON, select_match_ids
 from src.models import ParsedMatchDataset
 from src.parser import parse_match
@@ -105,7 +112,7 @@ def print_summary(
     exported: ExportedFiles,
     title: str | None = None,
 ) -> None:
-    """Prints a human-readable overview of a parsed dataset and its exported files."""
+    """Logs a human-readable overview of a parsed dataset and its exported files."""
     if title is None:
         meta: dict[Any, Any] = (
             dataset.metadata_df.iloc[0].to_dict() if not dataset.metadata_df.empty else {}
@@ -114,32 +121,64 @@ def print_summary(
         away = meta.get("away_team_name", "Away")
         title = f"Match Summary: {home} vs {away} (Score: {meta.get('score', 'N/A')})"
 
-    print("\n" + "=" * 72)
-    print(title)
-    print("=" * 72)
+    lines = ["=" * 72, title, "=" * 72]
     if exported.raw_json_path is not None:
-        print(f"  Match ID         : {dataset.match_id}")
+        lines.append(f"  Match ID         : {dataset.match_id}")
     for table_name, df in dataset.tables().items():
         if not df.empty:
-            print(f"  {table_name:<16} : {len(df):,} rows ({len(df.columns)} cols)")
+            lines.append(f"  {table_name:<16} : {len(df):,} rows ({len(df.columns)} cols)")
 
     if (
         exported.raw_json_path is not None
         and not dataset.events_df.empty
         and "event_type" in dataset.events_df.columns
     ):
-        print("\nTop 10 Event Types Captured:")
+        lines.append("Top 10 Event Types Captured:")
         counts = dataset.events_df["event_type"].value_counts(dropna=False).head(10)
         for ev_type, count in counts.items():
-            print(f"  - {ev_type!s:<22}: {count:>5}")
+            lines.append(f"  - {ev_type!s:<22}: {count:>5}")
 
-    print("\nExported Files:")
+    lines.append("Exported Files:")
     if exported.raw_json_path is not None:
-        print(f"  [Raw JSON]       {exported.raw_json_path.resolve()}")
+        lines.append(f"  [Raw JSON]       {exported.raw_json_path.resolve()}")
     for table_name, csv_path in exported.csv_files.items():
         label = f"[{table_name} CSV]"
-        print(f"  {label:<16} {csv_path.resolve()}")
-    print("=" * 72 + "\n")
+        lines.append(f"  {label:<16} {csv_path.resolve()}")
+    lines.append("=" * 72)
+    logger.info("\n%s", "\n".join(lines))
+
+
+def _partition_match_sources(
+    normalized_ids: Sequence[int],
+    exporter: MatchDataExporter,
+    *,
+    force_scrape: bool,
+    skip_existing: bool,
+) -> tuple[list[Path], list[int], int]:
+    """Split match IDs into cached JSON paths, IDs to scrape, and skipped count."""
+    cached_paths: list[Path] = []
+    ids_to_scrape: list[int] = []
+    skipped_existing = 0
+    for match_id in normalized_ids:
+        if skip_existing and not force_scrape and exporter.has_exported_csv(match_id):
+            skipped_existing += 1
+            continue
+        cached_json = None if force_scrape else exporter.find_cached_raw_json(match_id)
+        if cached_json is not None:
+            logger.debug("Using cached raw JSON for matchId=%s: %s", match_id, cached_json)
+            cached_paths.append(cached_json)
+        else:
+            ids_to_scrape.append(match_id)
+    return cached_paths, ids_to_scrape, skipped_existing
+
+
+def _log_failed_items(failed_items: Sequence[tuple[str, str]]) -> None:
+    """Log a concise summary of skipped matches or JSON files."""
+    if not failed_items:
+        return
+    logger.warning("Skipped %d failed match(es) / file(s):", len(failed_items))
+    for source, reason in failed_items:
+        logger.warning("  - %s | Reason: %s", source, reason)
 
 
 def run_pipeline(
@@ -153,17 +192,22 @@ def run_pipeline(
     force_scrape: bool = False,
     skip_existing: bool = False,
     delay_seconds: float = 0.0,
+    cdp_url: str | None = None,
+    *,
+    show_progress: bool = True,
 ) -> list[tuple[ParsedMatchDataset, ExportedFiles]]:
     """Runs the scraping, parsing, and export pipeline for match IDs.
 
     Reuses cached `data/raw/match_<id>_*.json` files unless `force_scrape=True`,
     skips already-exported CSVs when `skip_existing=True`, waits `delay_seconds` between
-    consecutive scraped matches, and exports joined multi-match tables to `output/combined/`
-    when `export_combined=True`.
+    consecutive scraped matches, optionally attaches to a running Chromium browser via
+    `cdp_url`, and exports joined multi-match tables to `output/combined/` when
+    `export_combined=True`.
     """
     if delay_seconds < 0:
         raise ValueError("delay_seconds must be non-negative.")
 
+    ensure_logging()
     exporter = MatchDataExporter(
         output_dir=output_dir,
         raw_dir=raw_dir,
@@ -176,81 +220,110 @@ def run_pipeline(
     normalized_ids: list[int] = (
         [match_ids] if isinstance(match_ids, int) else [int(mid) for mid in (match_ids or [])]
     )
-    ids_to_scrape: list[int] = []
-    skipped_existing = 0
-    for match_id in normalized_ids:
-        if skip_existing and not force_scrape and exporter.has_exported_csv(match_id):
-            skipped_existing += 1
-            continue
-        cached_json = None if force_scrape else exporter.find_cached_raw_json(match_id)
-        if cached_json is not None:
-            logger.info("Using cached raw JSON for matchId=%s: %s", match_id, cached_json)
-            json_paths.append(cached_json)
-        else:
-            ids_to_scrape.append(match_id)
-    if skipped_existing > 0:
-        logger.info("Skipped %d match(es) already exported to '%s'.", skipped_existing, output_dir)
+    cached_paths, ids_to_scrape, skipped_existing = _partition_match_sources(
+        normalized_ids,
+        exporter,
+        force_scrape=force_scrape,
+        skip_existing=skip_existing,
+    )
+    json_paths.extend(cached_paths)
 
-    for json_path in json_paths:
-        try:
-            raw_data = exporter.load_raw_json(json_path)
-            dataset = parse_match(raw_data)
-            exported = exporter.export_all(raw_data, dataset, raw_json_path=json_path)
-            print_summary(dataset, exported)
-            results.append((dataset, exported))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            logger.error("Skipping JSON file %s due to error: %s", json_path, exc)
-            failed_items.append((str(json_path), str(exc)))
-
-    if ids_to_scrape:
-        total = len(ids_to_scrape)
-        with WhoScoredScraper(headless=headless) as scraper:
-            for idx, match_id in enumerate(ids_to_scrape, start=1):
-                if idx > 1 and delay_seconds > 0:
-                    logger.info("Waiting %.1fs before scraping next match...", delay_seconds)
-                    sleep(delay_seconds)
-                logger.info("[%d/%d] Scraping matchId=%s", idx, total, match_id)
-                try:
-                    raw_data = scraper.scrape_match(match_id)
-                    dataset = parse_match(raw_data)
-                    exported = exporter.export_all(
-                        raw_data,
-                        dataset,
-                        overwrite_raw_json=force_scrape,
-                    )
-                    print_summary(dataset, exported)
-                    results.append((dataset, exported))
-                except (WhoScoredScraperError, OSError, ValueError, KeyError, TypeError) as exc:
-                    logger.error(
-                        "[%d/%d] Skipping matchId=%s (failed to scrape/process): %s",
-                        idx,
-                        total,
-                        match_id,
-                        exc,
-                    )
-                    failed_items.append((f"matchId={match_id}", str(exc)))
-
-    if export_combined and results:
-        datasets = [ds for ds, _ in results]
-        combined_ds, combined_exported = exporter.export_combined(datasets)
-        print_summary(
-            combined_ds,
-            combined_exported,
-            title=f"Combined Dataset Summary ({len(datasets)} matches joined)",
+    if normalized_ids or json_paths:
+        logger.info(
+            "Pipeline plan: %d cached JSON(s), %d to scrape, %d skipped (output='%s').",
+            len(json_paths),
+            len(ids_to_scrape),
+            skipped_existing,
+            output_dir,
         )
 
-    if failed_items:
-        print("\n" + "!" * 72)
-        print(f"Skipped {len(failed_items)} Failed Match(es) / File(s):")
-        print("!" * 72)
-        for source, reason in failed_items:
-            print(f"  - {source}\n    Reason: {reason}")
-        print("!" * 72 + "\n")
+    total_work = len(json_paths) + len(ids_to_scrape)
+    single_match = total_work == 1
 
+    with create_progress(disable=not show_progress) as progress:
+        if json_paths:
+            json_task = progress.add_task(
+                "Processing cached JSONs",
+                total=len(json_paths),
+                status="",
+            )
+            for json_path in json_paths:
+                progress.update(json_task, status=json_path.name)
+                try:
+                    raw_data = exporter.load_raw_json(json_path)
+                    dataset = parse_match(raw_data)
+                    exported = exporter.export_all(raw_data, dataset, raw_json_path=json_path)
+                    if single_match:
+                        print_summary(dataset, exported)
+                    results.append((dataset, exported))
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    logger.error("Skipping JSON file %s due to error: %s", json_path, exc)
+                    failed_items.append((str(json_path), str(exc)))
+                finally:
+                    progress.advance(json_task, 1)
+            progress.update(json_task, status="")
+
+        if ids_to_scrape:
+            scrape_task = progress.add_task(
+                "Scraping WhoScored matches",
+                total=len(ids_to_scrape),
+                status="",
+            )
+            with WhoScoredScraper(headless=headless, cdp_url=cdp_url) as scraper:
+                for idx, match_id in enumerate(ids_to_scrape, start=1):
+                    if idx > 1 and delay_seconds > 0:
+                        progress.update(
+                            scrape_task,
+                            status=f"waiting {delay_seconds:.1f}s -> matchId={match_id}",
+                        )
+                        logger.debug("Waiting %.1fs before scraping next match...", delay_seconds)
+                        sleep(delay_seconds)
+                    progress.update(scrape_task, status=f"matchId={match_id}")
+                    try:
+                        raw_data = scraper.scrape_match(match_id)
+                        dataset = parse_match(raw_data)
+                        exported = exporter.export_all(
+                            raw_data,
+                            dataset,
+                            overwrite_raw_json=force_scrape,
+                        )
+                        if single_match:
+                            print_summary(dataset, exported)
+                        results.append((dataset, exported))
+                    except (WhoScoredScraperError, OSError, ValueError, KeyError, TypeError) as exc:
+                        logger.error(
+                            "[%d/%d] Skipping matchId=%s (failed to scrape/process): %s",
+                            idx,
+                            len(ids_to_scrape),
+                            match_id,
+                            exc,
+                        )
+                        failed_items.append((f"matchId={match_id}", str(exc)))
+                    finally:
+                        progress.advance(scrape_task, 1)
+            progress.update(scrape_task, status="")
+
+        if export_combined and results:
+            datasets = [ds for ds, _ in results]
+            with progress_task(progress, "Exporting combined CSVs"):
+                combined_ds, combined_exported = exporter.export_combined(datasets)
+            print_summary(
+                combined_ds,
+                combined_exported,
+                title=f"Combined Dataset Summary ({len(datasets)} matches joined)",
+            )
+
+    if not single_match and results:
+        logger.info(
+            "Processed %d match(es) successfully (%d failed).",
+            len(results),
+            len(failed_items),
+        )
+    _log_failed_items(failed_items)
     return results
 
 
-def parse_cli_args() -> argparse.Namespace:
+def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli = argparse.ArgumentParser(
         description="Scrape WhoScored match data and export CSV tables for analytics.",
     )
@@ -324,21 +397,22 @@ def parse_cli_args() -> argparse.Namespace:
         help="Run Chrome in headless mode (visible mode is recommended to avoid Cloudflare).",
     )
     cli.add_argument(
-        "--verbose",
-        "-v",
-        action="store_true",
-        help="Enable debug logging.",
+        "--cdp-url",
+        nargs="?",
+        const=WhoScoredScraper.DEFAULT_CDP_URL,
+        default=None,
+        help=(
+            "Attach to a running Chromium browser (Brave, Chrome, Edge, etc.) over CDP "
+            f"instead of launching Selenium (default: {WhoScoredScraper.DEFAULT_CDP_URL})."
+        ),
     )
-    return cli.parse_args()
+    add_logging_args(cli)
+    return cli.parse_args(argv)
 
 
 if __name__ == "__main__":
     cli = parse_cli_args()
-    logging.basicConfig(
-        level=logging.DEBUG if cli.verbose else logging.INFO,
-        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-        datefmt="%H:%M:%S",
-    )
+    setup_logging(verbose=cli.verbose, quiet=cli.quiet)
 
     if cli.list_leagues:
         exported_ids = _find_exported_match_ids(cli.output_dir)
@@ -372,4 +446,6 @@ if __name__ == "__main__":
         force_scrape=cli.force_scrape,
         skip_existing=cli.skip_existing,
         delay_seconds=cli.delay,
+        cdp_url=cli.cdp_url,
+        show_progress=not cli.quiet,
     )

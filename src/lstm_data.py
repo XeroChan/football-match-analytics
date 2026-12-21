@@ -32,7 +32,7 @@ import pandas as pd
 from src.lstm_config import LSTMConfig, load_lstm_config, resolve_project_path
 
 # ---------------------------------------------------------------------------
-# Compact, causal 24-feature catalogue (20 in-match + 4 pre-match ClubElo)
+# Compact, causal 26-feature catalogue (22 in-match + 4 pre-match ClubElo)
 # ---------------------------------------------------------------------------
 
 FEATURE_NAMES: tuple[str, ...] = (
@@ -47,19 +47,22 @@ FEATURE_NAMES: tuple[str, ...] = (
     "key_passes",
     "high_recoveries",
     "opp_own_third_turnovers",
-    # 2. Match-to-date running dominance up to minute t (6 features)
+    # 2. Short-term 5-minute rolling momentum (2 features)
+    "box_touches_5m",
+    "shots_in_box_5m",
+    # 3. Match-to-date running dominance up to minute t (6 features)
     "box_touches_rate",
     "box_entries_diff_rate",
     "poss_share_cum",
     "field_tilt_cum",
     "avg_x_diff_cum",
     "clearances_diff_rate",
-    # 3. Live game state & clock at minute t (4 features)
+    # 4. Live game state & clock at minute t (4 features)
     "score_diff",
     "man_advantage",
     "minute_norm",
     "is_home",
-    # 4. Pre-match team strength context from ClubElo (4 features)
+    # 5. Pre-match team strength context from ClubElo (4 features)
     "elo_diff",
     "team_elo_norm",
     "golo_diff",
@@ -81,6 +84,8 @@ FEATURE_DESCRIPTIONS: dict[str, str] = {
     "opp_own_third_turnovers": (
         "Opponent failed passes or dispossessions in their own third (x<=35)."
     ),
+    "box_touches_5m": "Rolling 5-minute sum of own penalty-box touches in [t-4..t] (same half).",
+    "shots_in_box_5m": "Rolling 5-minute sum of own shots inside the box in [t-4..t] (same half).",
     "box_touches_rate": "Cumulative own penalty-box touches per minute played up to t.",
     "box_entries_diff_rate": "Cumulative (own - opponent) box entries per minute played up to t.",
     "poss_share_cum": "Cumulative possession share from team_stats: own / (own + opp).",
@@ -359,15 +364,23 @@ team_cum AS (
         COALESCE(AVG(ev.ev_avg_x) OVER wm, 50.0)::DOUBLE AS avg_x_cum,
         SUM(COALESCE(ev.own_goals_for, 0)) OVER wm AS own_goals_for_cum,
         SUM(COALESCE(ev.own_goals_conceded, 0)) OVER wm AS own_goals_conceded_cum,
-        SUM(COALESCE(ev.red_cards, 0)) OVER wm AS red_cards_cum
+        SUM(COALESCE(ev.red_cards, 0)) OVER wm AS red_cards_cum,
+        SUM(COALESCE(ev.box_touches, 0)::DOUBLE) OVER w5 AS box_touches_5m,
+        SUM(COALESCE(ev.shots_in_box, 0)::DOUBLE) OVER w5 AS shots_in_box_5m
     FROM grid g
     LEFT JOIN ev_min ev USING (match_id, period_value, team_id, t)
     LEFT JOIN ts_min ts USING (match_id, team_id, t)
-    WINDOW wm AS (
-        PARTITION BY g.match_id, g.team_id
-        ORDER BY g.period_value, g.t
-        ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-    )
+    WINDOW
+        wm AS (
+            PARTITION BY g.match_id, g.team_id
+            ORDER BY g.period_value, g.t
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ),
+        w5 AS (
+            PARTITION BY g.match_id, g.team_id, g.period_value
+            ORDER BY g.t
+            ROWS BETWEEN 4 PRECEDING AND CURRENT ROW
+        )
 )
 SELECT
     me.match_id,
@@ -388,6 +401,9 @@ SELECT
     me.key_passes,
     me.high_recoveries,
     opp.own_third_turnovers AS opp_own_third_turnovers,
+    -- Short-term 5-minute rolling momentum (2 features)
+    me.box_touches_5m,
+    me.shots_in_box_5m,
     -- Match-to-date running dominance (6 features)
     me.box_touches_cum / me.elapsed_mins AS box_touches_rate,
     (me.box_entries_cum - opp.box_entries_cum) / me.elapsed_mins AS box_entries_diff_rate,

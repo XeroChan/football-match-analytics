@@ -36,8 +36,8 @@ class DataConfig:
 
     val_ratio: float = 0.10
     test_ratio: float = 0.10
-    horizon_minutes: int = 10
-    sequence_length: int = 10
+    horizon_minutes: int = 5
+    sequence_length: int = 5
     use_all_matches: bool = True
     use_npz_cache: bool = True
     seed: int = 42

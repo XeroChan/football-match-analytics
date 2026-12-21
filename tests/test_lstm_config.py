@@ -148,8 +148,8 @@ def test_load_default_lstm_config_matches_repo_yaml() -> None:
     assert cfg.val_ratio == pytest.approx(0.10)
     assert cfg.test_ratio == pytest.approx(0.10)
     assert cfg.train_ratio == pytest.approx(0.80)
-    assert cfg.horizon_minutes == 10
-    assert cfg.sequence_length == 10
+    assert cfg.horizon_minutes == 5
+    assert cfg.sequence_length == 5
     assert cfg.experiment.use_multitask is True
     assert cfg.model.use_residual_skip is True
     assert cfg.model.hidden_size == 16

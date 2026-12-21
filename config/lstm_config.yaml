@@ -9,8 +9,8 @@ experiment:
 data:
   val_ratio: 0.10
   test_ratio: 0.10
-  horizon_minutes: 10
-  sequence_length: 10
+  horizon_minutes: 5
+  sequence_length: 5
   use_all_matches: true
   use_npz_cache: true
   seed: 42

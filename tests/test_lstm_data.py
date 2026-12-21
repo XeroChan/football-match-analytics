@@ -531,4 +531,58 @@ def test_prematch_elo_features_and_neutral_imputation() -> None:
         assert not panel_no_elo[col].isna().any()
         assert np.allclose(panel_no_elo[col], 0.0)
 
-    assert len(FEATURE_NAMES) == 24
+    assert len(FEATURE_NAMES) == 26
+
+
+def test_rolling_5m_features_causal_and_half_isolated() -> None:
+    """Rolling 5m sums cover [t-4..t] causally and reset cleanly across halftime."""
+    events_df = pd.DataFrame([
+        _make_event(period_value=1, expanded_minute=0, team_id=100, x=40.0, y=50.0),
+        _make_event(
+            period_value=1,
+            expanded_minute=10,
+            team_id=100,
+            x=90.0,
+            y=50.0,
+            is_touch=True,
+            is_shot=True,
+        ),
+        _make_event(
+            period_value=1,
+            expanded_minute=12,
+            team_id=100,
+            x=88.0,
+            y=48.0,
+            is_touch=True,
+            is_shot=True,
+        ),
+        _make_event(
+            period_value=1,
+            expanded_minute=45,
+            team_id=100,
+            x=91.0,
+            y=50.0,
+            is_touch=True,
+            is_shot=True,
+        ),
+        _make_event(period_value=2, expanded_minute=46, team_id=200, x=40.0, y=50.0),
+        _make_event(period_value=2, expanded_minute=50, team_id=100, x=40.0, y=50.0),
+    ])
+    panel = build_minute_panel_from_frames(
+        events_df,
+        _empty_team_stats(),
+        _make_metadata(),
+        horizon_minutes=5,
+    )
+    home_p1 = panel[(panel["team_id"] == 100) & (panel["period_value"] == 1)].set_index("t")
+    home_p2 = panel[(panel["team_id"] == 100) & (panel["period_value"] == 2)].set_index("t")
+
+    for col in ("box_touches_5m", "shots_in_box_5m"):
+        assert float(home_p1.loc[9, col]) == pytest.approx(0.0)
+        assert np.allclose(home_p1.loc[10:11, col], 1.0)
+        assert np.allclose(home_p1.loc[12:14, col], 2.0)
+        assert np.allclose(home_p1.loc[15:16, col], 1.0)
+        assert float(home_p1.loc[17, col]) == pytest.approx(0.0)
+        assert float(home_p1.loc[45, col]) == pytest.approx(1.0)
+        # Period 1 minute 45 must not bleed into Period 2 minute 46.
+        assert float(home_p2.loc[46, col]) == pytest.approx(0.0)

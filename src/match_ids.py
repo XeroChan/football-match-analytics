@@ -710,7 +710,7 @@ def scrape_match_ids_with_totals(
                                 )
                             else:
                                 print(f"  [{month}] Unexpected response: {type(data).__name__}")
-                        except Exception as exc:  # noqa: BLE001
+                        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
                             print(f"  [{month}] {exc}")
                         if month_delay > 0:
                             time.sleep(month_delay)

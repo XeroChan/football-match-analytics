@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 from src.exporter import MatchDataExporter
-from src.main import run_pipeline
+from src.main import _find_exported_match_ids, format_leagues_table, run_pipeline
 from src.parser import parse_match
 from src.scraper import WhoScoredScraper
 from tests.conftest import RAW_DIR, RAW_FILES
@@ -103,6 +103,89 @@ def test_exporter_find_cached_raw_json_exact_match_id(tmp_path: Path) -> None:
     bare_file.write_text("{}", encoding="utf-8")
     assert exporter.find_cached_raw_json(42) == bare_file
     assert exporter.find_cached_raw_json(4) is None
+
+
+def test_exporter_has_exported_csv_and_skip_existing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks exact metadata CSV detection and that skip_existing bypasses exported matches."""
+    raw_dir = tmp_path / "raw"
+    output_dir = tmp_path / "output"
+    output_dir.mkdir(parents=True)
+    (output_dir / "match_1729376_Home_vs_Away_metadata.csv").write_text(
+        "match_id\n",
+        encoding="utf-8",
+    )
+    (output_dir / "match_42_metadata.csv").write_text("match_id\n", encoding="utf-8")
+
+    exporter = MatchDataExporter(output_dir=output_dir, raw_dir=raw_dir)
+    assert exporter.has_exported_csv(1729376) is True
+    assert exporter.has_exported_csv(1729) is False
+    assert exporter.has_exported_csv(42) is True
+    assert exporter.has_exported_csv(4) is False
+
+    scraped_ids: list[int] = []
+
+    class RecordingScraper:
+        def __init__(self, headless: bool = False) -> None:
+            self.headless = headless
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+            pass
+
+        def scrape_match(self, match_id: int) -> dict[str, object]:
+            scraped_ids.append(match_id)
+            return {
+                "matchId": match_id,
+                "score": "1 : 0",
+                "home": {"name": "Home"},
+                "away": {"name": "Away"},
+            }
+
+    monkeypatch.setattr("src.main.WhoScoredScraper", RecordingScraper)
+
+    results = run_pipeline(
+        match_ids=[1729376, 999],
+        output_dir=output_dir,
+        raw_dir=raw_dir,
+        export_combined=False,
+        skip_existing=True,
+    )
+    assert scraped_ids == [999]
+    assert [ds.match_id for ds, _ in results] == [999]
+
+
+def test_format_leagues_table_and_find_exported_ids(tmp_path: Path) -> None:
+    """Formats aligned league table with scraped/total counts and parses exported metadata IDs."""
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    (output_dir / "match_101_A_vs_B_metadata.csv").write_text("match_id\n", encoding="utf-8")
+    (output_dir / "match_202_metadata.csv").write_text("match_id\n", encoding="utf-8")
+    (output_dir / "not_a_match.csv").write_text("match_id\n", encoding="utf-8")
+
+    exported = _find_exported_match_ids(output_dir)
+    assert exported == {101, 202}
+    assert _find_exported_match_ids(tmp_path / "missing") == set()
+
+    sample = {
+        "League A": {"2023/24": [101, 102], "2024/25": [103]},
+        "League B": {"2024/25": [202]},
+    }
+    table = format_leagues_table(sample, scraped_ids=exported)
+    assert "League" in table
+    assert "Scraped" in table
+    assert "Total" in table
+    assert "2023/24: 2, 2024/25: 1" in table
+    assert "TOTAL (2 leagues)" in table
+
+    table_no_scraped = format_leagues_table(sample)
+    assert "Scraped" not in table_no_scraped
+    assert "TOTAL (2 leagues)" in table_no_scraped
+    assert format_leagues_table({}) == "No leagues configured in match_ids.json."
 
 
 def test_main_run_pipeline_skips_chrome_when_all_cached(
@@ -202,6 +285,65 @@ def test_main_run_pipeline_scrapes_only_uncached_sublist(
         force_scrape=True,
     )
     assert scraped_ids == [101, 102]
+
+
+def test_main_run_pipeline_respects_delay_seconds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks that `delay_seconds` sleeps only between consecutive scraped matches."""
+    raw_dir = tmp_path / "raw"
+    output_dir = tmp_path / "output"
+    sleep_calls: list[float] = []
+
+    class RecordingScraper:
+        def __init__(self, headless: bool = False) -> None:
+            self.headless = headless
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+            pass
+
+        def scrape_match(self, match_id: int) -> dict[str, object]:
+            return {
+                "matchId": match_id,
+                "score": "1 : 0",
+                "home": {"name": "Home"},
+                "away": {"name": "Away"},
+            }
+
+    monkeypatch.setattr("src.main.WhoScoredScraper", RecordingScraper)
+    monkeypatch.setattr("src.main.sleep", sleep_calls.append)
+
+    run_pipeline(
+        match_ids=[101, 102, 103],
+        output_dir=output_dir,
+        raw_dir=raw_dir,
+        export_combined=False,
+        delay_seconds=2.5,
+    )
+    assert sleep_calls == [2.5, 2.5]
+
+    sleep_calls.clear()
+    run_pipeline(
+        match_ids=[104, 105],
+        output_dir=output_dir,
+        raw_dir=raw_dir,
+        export_combined=False,
+        delay_seconds=0.0,
+    )
+    assert sleep_calls == []
+
+    with pytest.raises(ValueError, match="non-negative"):
+        run_pipeline(
+            match_ids=[106],
+            output_dir=output_dir,
+            raw_dir=raw_dir,
+            export_combined=False,
+            delay_seconds=-1.0,
+        )
 
 
 def test_exporter_raw_json_overwrite_and_reuse(tmp_path: Path) -> None:

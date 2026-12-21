@@ -73,6 +73,17 @@ class MatchDataExporter:
         )
         return matches[0] if matches else None
 
+    def has_exported_csv(self, match_id: Any) -> bool:
+        """Return True if an exported ``match_<id>[_...]_metadata.csv`` exists in ``output_dir``."""
+        if not match_id or not self.output_dir.exists():
+            return False
+        match_id_str = str(match_id)
+        pattern = re.compile(rf"^match_{re.escape(match_id_str)}(?:_.*)?_metadata\.csv$")
+        return any(
+            pattern.match(p.name)
+            for p in self.output_dir.glob(f"match_{match_id_str}*_metadata.csv")
+        )
+
     def save_raw_json(
         self,
         match_data: dict[str, Any],

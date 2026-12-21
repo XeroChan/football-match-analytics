@@ -22,17 +22,85 @@ from __future__ import annotations
 
 import argparse
 import logging
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from time import sleep
 from typing import Any
 
 from src.exporter import ExportedFiles, MatchDataExporter
-from src.match_ids import DEFAULT_MATCH_IDS
+from src.match_ids import DEFAULT_MATCH_IDS, MATCH_IDS_BY_SEASON, select_match_ids
 from src.models import ParsedMatchDataset
 from src.parser import parse_match
 from src.scraper import WhoScoredScraper, WhoScoredScraperError
 
 logger = logging.getLogger(__name__)
+_METADATA_CSV_ID_RE = re.compile(r"^match_(\d+)(?:_.*)?_metadata\.csv$")
+
+
+def _find_exported_match_ids(output_dir: str | Path) -> set[int]:
+    """Collect integer match IDs that already have exported metadata CSVs in ``output_dir``."""
+    root = Path(output_dir)
+    if not root.exists():
+        return set()
+    ids: set[int] = set()
+    for csv_path in root.glob("match_*_metadata.csv"):
+        if match := _METADATA_CSV_ID_RE.match(csv_path.name):
+            ids.add(int(match.group(1)))
+    return ids
+
+
+def format_leagues_table(
+    data: Mapping[str, Mapping[str, Sequence[int]]],
+    scraped_ids: set[int] | None = None,
+) -> str:
+    """Format available leagues, scraped/total counts, and per-season counts as an aligned table."""
+    if not data:
+        return "No leagues configured in match_ids.json."
+
+    rows: list[tuple[str, int, int, str]] = []
+    for league_name, season_map in data.items():
+        league_ids = [mid for ids in season_map.values() for mid in ids]
+        scraped_count = (
+            sum(1 for mid in league_ids if mid in scraped_ids) if scraped_ids is not None else 0
+        )
+        season_str = ", ".join(f"{s}: {len(ids)}" for s, ids in season_map.items())
+        rows.append((league_name, scraped_count, len(league_ids), season_str))
+
+    league_w = max(len("League"), len(f"TOTAL ({len(rows)} leagues)"), max(len(r[0]) for r in rows))
+    total_all = sum(r[2] for r in rows)
+    total_w = max(len("Total"), len(f"{total_all:,}"))
+
+    if scraped_ids is not None:
+        total_scraped = sum(r[1] for r in rows)
+        scraped_w = max(len("Scraped"), len(f"{total_scraped:,}"))
+        header = (
+            f"{'League':<{league_w}} | {'Scraped':>{scraped_w}} | {'Total':>{total_w}} | Seasons"
+        )
+        sep = "-" * max(len(header), league_w + scraped_w + total_w + 48)
+        lines = [header, sep]
+        lines.extend(
+            f"{name:<{league_w}} | {scr:>{scraped_w},} | {tot:>{total_w},} | {seasons}"
+            for name, scr, tot, seasons in rows
+        )
+        lines.append(sep)
+        footer = (
+            f"{f'TOTAL ({len(rows)} leagues)':<{league_w}} | "
+            f"{total_scraped:>{scraped_w},} | {total_all:>{total_w},} |"
+        )
+        lines.append(footer)
+    else:
+        header = f"{'League':<{league_w}} | {'Total':>{total_w}} | Seasons"
+        sep = "-" * max(len(header), league_w + total_w + 45)
+        lines = [header, sep]
+        lines.extend(
+            f"{name:<{league_w}} | {tot:>{total_w},} | {seasons}"
+            for name, _, tot, seasons in rows
+        )
+        lines.append(sep)
+        lines.append(f"{f'TOTAL ({len(rows)} leagues)':<{league_w}} | {total_all:>{total_w},} |")
+
+    return "\n".join(lines)
 
 
 def print_summary(
@@ -86,12 +154,19 @@ def run_pipeline(
     export_combined: bool = True,
     headless: bool = False,
     force_scrape: bool = False,
+    skip_existing: bool = False,
+    delay_seconds: float = 0.0,
 ) -> list[tuple[ParsedMatchDataset, ExportedFiles]]:
     """
     Runs the end-to-end scraping, parsing, and export pipeline for one or an array of match IDs.
     Automatically reuses cached `data/raw/match_<id>_*.json` files unless `force_scrape=True`,
-    and exports joined multi-match tables to `output/combined/` when `export_combined=True`.
+    skips already-exported CSVs when `skip_existing=True`, waits `delay_seconds` between
+    consecutive scraped matches, and exports joined multi-match tables to `output/combined/`
+    when `export_combined=True`.
     """
+    if delay_seconds < 0:
+        raise ValueError("delay_seconds must be non-negative.")
+
     exporter = MatchDataExporter(
         output_dir=output_dir,
         raw_dir=raw_dir,
@@ -107,13 +182,19 @@ def run_pipeline(
         else [int(mid) for mid in (match_ids or [])]
     )
     ids_to_scrape: list[int] = []
+    skipped_existing = 0
     for match_id in normalized_ids:
+        if skip_existing and not force_scrape and exporter.has_exported_csv(match_id):
+            skipped_existing += 1
+            continue
         cached_json = None if force_scrape else exporter.find_cached_raw_json(match_id)
         if cached_json is not None:
             logger.info("Using cached raw JSON for matchId=%s: %s", match_id, cached_json)
             json_paths.append(cached_json)
         else:
             ids_to_scrape.append(match_id)
+    if skipped_existing > 0:
+        logger.info("Skipped %d match(es) already exported to '%s'.", skipped_existing, output_dir)
 
     for json_path in json_paths:
         try:
@@ -130,6 +211,9 @@ def run_pipeline(
         total = len(ids_to_scrape)
         with WhoScoredScraper(headless=headless) as scraper:
             for idx, match_id in enumerate(ids_to_scrape, start=1):
+                if idx > 1 and delay_seconds > 0:
+                    logger.info("Waiting %.1fs before scraping next match...", delay_seconds)
+                    sleep(delay_seconds)
                 logger.info("[%d/%d] Scraping matchId=%s", idx, total, match_id)
                 try:
                     raw_data = scraper.scrape_match(match_id)
@@ -181,6 +265,35 @@ def parse_cli_args() -> argparse.Namespace:
         help="One or more WhoScored numeric match IDs (defaults to DEFAULT_MATCH_IDS).",
     )
     cli.add_argument(
+        "--league",
+        "-l",
+        nargs="+",
+        help="Filter match_ids.json by one or more league names (exact or substring).",
+    )
+    cli.add_argument(
+        "--season",
+        "-s",
+        nargs="+",
+        help="Filter match_ids.json by one or more season keys (e.g. 2024/25).",
+    )
+    cli.add_argument(
+        "--list-leagues",
+        action="store_true",
+        help="List available leagues, seasons, and match counts from match_ids.json and exit.",
+    )
+    cli.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Skip match IDs that already have exported CSV files in --output-dir.",
+    )
+    cli.add_argument(
+        "--delay",
+        "-d",
+        type=float,
+        default=0.0,
+        help="Seconds to wait between consecutive scraped match pages (default: 0.0).",
+    )
+    cli.add_argument(
         "--from-json",
         "-j",
         nargs="+",
@@ -223,23 +336,43 @@ def parse_cli_args() -> argparse.Namespace:
 
 
 if __name__ == "__main__":
-    args = parse_cli_args()
+    cli = parse_cli_args()
     logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
+        level=logging.DEBUG if cli.verbose else logging.INFO,
         format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         datefmt="%H:%M:%S",
     )
 
-    target_match_ids = args.match_id
-    if not target_match_ids and not args.from_json:
-        target_match_ids = DEFAULT_MATCH_IDS
+    if cli.list_leagues:
+        exported_ids = _find_exported_match_ids(cli.output_dir)
+        print(format_leagues_table(MATCH_IDS_BY_SEASON, scraped_ids=exported_ids))
+        raise SystemExit(0)
+
+    if cli.delay < 0:
+        raise SystemExit("Error: --delay must be non-negative.")
+
+    if cli.match_id and (cli.league or cli.season):
+        raise SystemExit("Error: --match-id cannot be combined with --league or --season.")
+
+    target_match_ids = cli.match_id
+    if not target_match_ids and not cli.from_json:
+        if cli.league or cli.season:
+            try:
+                target_match_ids = select_match_ids(leagues=cli.league, seasons=cli.season)
+            except ValueError as exc:
+                raise SystemExit(f"Error: {exc}") from exc
+            logger.info("Selected %d match ID(s) from match_ids.json.", len(target_match_ids))
+        else:
+            target_match_ids = DEFAULT_MATCH_IDS
 
     run_pipeline(
         match_ids=target_match_ids,
-        from_json_files=args.from_json,
-        output_dir=args.output_dir,
-        combined_dir=args.combined_dir,
-        export_combined=not args.no_combined,
-        headless=args.headless,
-        force_scrape=args.force_scrape,
+        from_json_files=cli.from_json,
+        output_dir=cli.output_dir,
+        combined_dir=cli.combined_dir,
+        export_combined=not cli.no_combined,
+        headless=cli.headless,
+        force_scrape=cli.force_scrape,
+        skip_existing=cli.skip_existing,
+        delay_seconds=cli.delay,
     )

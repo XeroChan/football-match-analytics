@@ -1,9 +1,8 @@
-"""
-test_parser_coverage.py
-=======================
-Checks that every key path in the raw `matchCentreData` JSON backups (`data/raw/*_raw.json`)
-is read by `parse_match()`, and verifies that qualifier values and merged
-`incidentEvents` fields are preserved without silent drops or conflicts.
+"""Check that every key in raw `matchCentreData` JSON backups is parsed.
+
+Verifies that `parse_match()` reads every key path in `data/raw/*_raw.json`, and
+checks that qualifier values and merged `incidentEvents` fields are preserved
+without silent drops or conflicts.
 
 How it works:
     The raw JSON is wrapped in `TrackingDict`, a `dict` subclass that records every key whose
@@ -49,8 +48,8 @@ def _norm(key: Any) -> str:
 
 
 class TrackingDict(dict):
-    """
-    `dict` that records which of its keys had their values read into a shared `accessed` set.
+    """`dict` that records keys whose values are read into `accessed`.
+
     Key enumeration (`keys()`, `__iter__`) intentionally does NOT mark keys as read.
     When `.items()` or `.values()` is called on a parent dict that contains nested dicts,
     only child dicts whose contents are subsequently accessed (or leaf dicts whose scalar
@@ -136,9 +135,10 @@ def test_tracking_dict_detects_unread_keys() -> None:
 
 @pytest.mark.skipif(not RAW_FILES, reason=f"No raw JSON files in {RAW_DIR}")
 def test_merged_incident_events_detects_unread_keys() -> None:
-    """
-    Regression check: injecting an unknown field into an `incidentEvents` entry or a
-    team `stats` dict must be caught by `find_unparsed_paths` (not masked by `.items()`).
+    """Regression check for unread keys in `incidentEvents` and team `stats`.
+
+    Injecting an unknown field into an `incidentEvents` entry or a team `stats` dict
+    must be caught by `find_unparsed_paths` (not masked by `.items()`).
     """
     raw = copy.deepcopy(json.loads(RAW_FILES[0].read_text(encoding="utf-8")))
     raw["home"]["incidentEvents"][0]["unhandledIncidentField"] = "surprise"
@@ -150,9 +150,10 @@ def test_merged_incident_events_detects_unread_keys() -> None:
 
 
 def test_qualifiers_preserve_all_names_type_ids_and_values() -> None:
-    """
-    Checks that `extract_qualifiers_info` preserves every qualifier displayName, numeric
-    type ID, and key-value entry in `qualifiers_json` alongside dedicated columns.
+    """Checks that `extract_qualifiers_info` preserves all qualifier data.
+
+    Verifies displayName, numeric type ID, and key-value entries in `qualifiers_json`
+    alongside dedicated columns.
     """
     qualifiers = [
         {"type": {"displayName": "PassEndX", "value": 140}, "value": "72.4"},
@@ -179,9 +180,10 @@ def test_qualifiers_preserve_all_names_type_ids_and_values() -> None:
 
 @pytest.mark.skipif(not RAW_FILES, reason=f"No raw JSON files in {RAW_DIR}")
 def test_incident_events_do_not_conflict_with_primary_events() -> None:
-    """
-    Verifies that when an event ID appears in both `events[]` and `home/away.incidentEvents[]`,
-    shared scalar fields do not hold conflicting non-null values that would be silently shadowed.
+    """Verifies `incidentEvents[]` fields do not conflict with `events[]`.
+
+    When an event ID appears in both lists, shared scalar fields must not hold
+    conflicting non-null values that would be silently shadowed.
     """
     raw = json.loads(RAW_FILES[0].read_text(encoding="utf-8"))
     events_by_id = {

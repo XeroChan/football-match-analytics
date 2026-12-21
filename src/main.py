@@ -1,8 +1,6 @@
-"""
-main.py
-=======
-Main CLI and pipeline orchestrator for scraping WhoScored Match Centre data
-and exporting structured datasets (`events`, `players`, `formations`, `metadata`,
+"""CLI and pipeline orchestrator for scraping WhoScored data to CSV.
+
+Exports structured datasets (`events`, `players`, `formations`, `metadata`,
 `player_stats`, `team_stats`, `shot_zones`, `minute_mapping`, `lookups`, `common_events`)
 as CSV files (`output/`) alongside raw JSON backups (`data/raw/`),
 plus combined multi-match datasets in `output/combined/`.
@@ -156,9 +154,9 @@ def run_pipeline(
     skip_existing: bool = False,
     delay_seconds: float = 0.0,
 ) -> list[tuple[ParsedMatchDataset, ExportedFiles]]:
-    """
-    Runs the end-to-end scraping, parsing, and export pipeline for one or an array of match IDs.
-    Automatically reuses cached `data/raw/match_<id>_*.json` files unless `force_scrape=True`,
+    """Runs the scraping, parsing, and export pipeline for match IDs.
+
+    Reuses cached `data/raw/match_<id>_*.json` files unless `force_scrape=True`,
     skips already-exported CSVs when `skip_existing=True`, waits `delay_seconds` between
     consecutive scraped matches, and exports joined multi-match tables to `output/combined/`
     when `export_combined=True`.

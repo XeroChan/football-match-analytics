@@ -1,9 +1,4 @@
-"""
-stats.py
-========
-Parsers for minute-by-minute player stats (`player_stats_df`), team stats (`team_stats_df`),
-and goal-mouth shot zones (`shot_zones_df`).
-"""
+"""Parsers for per-minute player stats, team stats, and shot zones."""
 
 from __future__ import annotations
 
@@ -37,9 +32,9 @@ def _flatten_minute_stats(
 
 
 def parse_player_stats(match_data: dict[str, Any]) -> pd.DataFrame:
-    """
-    Flattens `players[].stats` ({stat_name: {minute: value}}) into a long table with one
-    row per (player, stat, minute). Includes the full `ratings` time series.
+    """Flattens `players[].stats` into one row per (player, stat, minute).
+
+    Expects `{stat_name: {minute: value}}` and includes the full `ratings` time series.
     """
     rows: list[dict[str, Any]] = []
 
@@ -66,10 +61,7 @@ def parse_player_stats(match_data: dict[str, Any]) -> pd.DataFrame:
 
 
 def parse_team_stats(match_data: dict[str, Any]) -> pd.DataFrame:
-    """
-    Flattens `home/away.stats` ({stat_name: {minute: value}}) into a long table with one
-    row per (team, stat, minute).
-    """
+    """Flattens `home/away.stats` into one row per (team, stat, minute)."""
     rows: list[dict[str, Any]] = []
 
     for team, base in iter_teams(match_data):
@@ -83,10 +75,7 @@ def parse_team_stats(match_data: dict[str, Any]) -> pd.DataFrame:
 
 
 def parse_shot_zones(match_data: dict[str, Any]) -> pd.DataFrame:
-    """
-    Flattens `home/away.shotZones` ({zone: {stats: {minute: {count, goalCount}}}}) into
-    one row per (team, zone, minute).
-    """
+    """Flattens `home/away.shotZones` into one row per (team, zone, minute)."""
     rows: list[dict[str, Any]] = []
 
     for team, base in iter_teams(match_data):

@@ -1,9 +1,4 @@
-"""
-helpers.py
-==========
-Shared type-coercion, formatting, player lookup, and DataFrame sorting helpers
-used across sub-parsers.
-"""
+"""Shared coercion, formatting, lookup, and sorting helpers for sub-parsers."""
 
 from __future__ import annotations
 

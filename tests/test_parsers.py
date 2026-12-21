@@ -1,8 +1,7 @@
-"""
-test_parsers.py
-===============
-Unit tests for domain parsers in `src.parsers` (event & incident merging, tactical
-formations, pass-receiver inference, and `commonEvents` normalization).
+"""Unit tests for domain parsers in `src.parsers`.
+
+Covers event and incident merging, tactical formations, pass-receiver inference,
+and `commonEvents` normalization.
 """
 
 from __future__ import annotations
@@ -17,10 +16,10 @@ from tests.conftest import RAW_DIR, RAW_FILES
 
 
 def test_incident_event_list_merge_preserves_all_qualifiers_and_satisfiers() -> None:
-    """
-    Verifies that merging a primary `events` dict with an `incidentEvents` dict preserves
-    qualifiers, satisfiers, and `satisfiedEventsTypes` from both sources without dropping
-    elements that share the same list index.
+    """Verifies merging events and incidents preserves all list items.
+
+    Checks qualifiers, satisfiers, and `satisfiedEventsTypes` from both sources are
+    kept without dropping elements that share the same list index.
     """
     payload = {
         "matchId": 555,
@@ -88,9 +87,10 @@ def test_incident_event_list_merge_preserves_all_qualifiers_and_satisfiers() -> 
 
 @pytest.mark.skipif(not RAW_FILES, reason=f"No raw JSON files in {RAW_DIR}")
 def test_formations_preserves_all_on_pitch_and_bench_slots() -> None:
-    """
-    Checks that `parse_formations` captures every player entry in `formations[].playerIds`
-    (both the 11 on-pitch slots with coordinates and the bench slots with `slot_number == 0`).
+    """Checks `parse_formations` captures all on-pitch and bench slots.
+
+    Verifies every entry in `formations[].playerIds` is preserved, including both the
+    11 on-pitch slots with coordinates and bench slots with `slot_number == 0`.
     """
     raw = json.loads(RAW_FILES[0].read_text(encoding="utf-8"))
     formations_df = parse_formations(raw)
@@ -118,9 +118,10 @@ def test_formations_preserves_all_on_pitch_and_bench_slots() -> None:
 
 
 def test_pass_receiver_inference() -> None:
-    """
-    Verifies that `parse_events` links a successful pass to the next chronological
-    teammate event in the same period, and does not assign a receiver across teams.
+    """Verifies pass-receiver inference links teammate events within a period.
+
+    Checks that a successful pass links to the next chronological teammate event in
+    the same period and does not assign a receiver across teams.
     """
     payload = {
         "matchId": 777,

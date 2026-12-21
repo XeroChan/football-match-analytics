@@ -1,7 +1,4 @@
-r"""
-scraper.py
-==========
-Responsible for fetching raw match data (`matchCentreData`) from WhoScored Match Centre URLs.
+r"""Fetch raw match data (`matchCentreData`) from WhoScored Match Centre URLs.
 
 Key Improvements over the legacy scraper:
 1. Primary JS Extraction: Queries `window.require.config.params['args'].matchCentreData`
@@ -32,8 +29,7 @@ class WhoScoredScraperError(Exception):
 
 
 class WhoScoredScraper:
-    """
-    Selenium-based scraper for extracting embedded Opta/WhoScored `matchCentreData` JSON.
+    """Selenium scraper for embedded Opta/WhoScored `matchCentreData` JSON.
 
     Example usage:
         >>> with WhoScoredScraper(headless=False) as scraper:
@@ -60,8 +56,7 @@ class WhoScoredScraper:
         poll_interval: float = 1.0,
         user_agent: str | None = None,
     ) -> None:
-        """
-        Initialize scraper configuration.
+        """Initialize scraper configuration.
 
         Args:
             headless: Whether to run Chrome in headless mode. False is recommended
@@ -137,9 +132,9 @@ class WhoScoredScraper:
         html_source: str,
         key: str = "matchCentreData",
     ) -> dict[str, Any] | None:
-        """
-        Safely extracts a nested JSON object assigned to `key` from raw HTML/JS source
-        by counting balanced curly braces `{}` (respecting string literals and escapes).
+        """Extracts a nested JSON object for `key` from raw HTML/JS source.
+
+        Counts balanced curly braces `{}` while respecting string literals and escapes.
         """
         pattern = re.compile(rf"{re.escape(key)}\s*:\s*\{{")
         match = pattern.search(html_source)
@@ -206,9 +201,9 @@ class WhoScoredScraper:
         html_source: str,
         match_id: int | None = None,
     ) -> dict[str, Any] | None:
-        """
-        Extracts `matchCentreData` plus all auxiliary lookup dicts defined in
-        `SAVED_PAGE_ARG_MAP` from raw HTML source using balanced-brace parsing.
+        """Extracts `matchCentreData` and lookup dicts from raw HTML source.
+
+        Uses balanced-brace parsing for all keys in `SAVED_PAGE_ARG_MAP`.
         """
         match_data = cls.extract_json_object_from_html(html_source, key="matchCentreData")
         if not match_data:
@@ -237,9 +232,9 @@ class WhoScoredScraper:
 
     @classmethod
     def _report_unsaved_page_args(cls, page_args: Any) -> None:
-        """
-        Logs every key of `require.config.params['args']` that is NOT persisted into the raw
-        JSON, with its JS type, size and a short JSON preview, so nothing is dropped silently.
+        """Logs unsaved keys of `require.config.params['args']`.
+
+        Reports JS type, size, and a short JSON preview so nothing is dropped silently.
         """
         if not isinstance(page_args, list):
             logger.warning("Could not enumerate page args keys (got %r).", type(page_args).__name__)
@@ -264,10 +259,10 @@ class WhoScoredScraper:
             )
 
     def _poll_js_match_data(self) -> dict[str, Any] | None:
-        """
-        Polls the browser window for `matchCentreData` until it is available or times out.
-        Also captures all auxiliary dictionaries listed in `SAVED_PAGE_ARG_MAP` if present
-        on the page, and reports every other `args` key that is not being saved.
+        """Polls the browser window for `matchCentreData` until ready or timeout.
+
+        Also captures auxiliary dictionaries listed in `SAVED_PAGE_ARG_MAP` and reports
+        every other `args` key that is not being saved.
         """
         assert self._driver is not None
         js_query = """
@@ -329,9 +324,7 @@ class WhoScoredScraper:
         return None
 
     def scrape_match(self, match_id: int) -> dict[str, Any]:
-        """
-        Navigates to a WhoScored Match Centre Live URL for `match_id` and extracts
-        the `matchCentreData` payload.
+        """Navigates to a WhoScored Match Centre URL and extracts `matchCentreData`.
 
         Args:
             match_id: Numeric WhoScored match ID (e.g. 1729376).

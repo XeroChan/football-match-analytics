@@ -1,8 +1,6 @@
-"""
-models.py
-=========
-Data containers for parsed match tables (`ParsedMatchDataset`) and exported file paths
-(`ExportedFiles`).
+"""Data containers for parsed match tables and exported file paths.
+
+Defines `ParsedMatchDataset` and `ExportedFiles`.
 """
 
 from __future__ import annotations
@@ -66,9 +64,9 @@ class ParsedMatchDataset:
 
     @classmethod
     def combine(cls, datasets: Sequence[ParsedMatchDataset]) -> ParsedMatchDataset:
-        """
-        Combines a sequence of `ParsedMatchDataset` objects into a single multi-match
-        `ParsedMatchDataset` by concatenating each corresponding table.
+        """Combines multiple `ParsedMatchDataset` objects into one dataset.
+
+        Concatenates each corresponding table across the input sequence.
         """
         dedup = {"lookups_df": ("lookup_type", "lookup_id", "name")}
         match_ids = [ds.match_id for ds in datasets if ds.match_id is not None]

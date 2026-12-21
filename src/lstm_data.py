@@ -1,8 +1,4 @@
-"""
-lstm_data.py
-============
-Simple, leak-free data preparation for predicting whether a team will score
-within the next ``M`` minutes using an LSTM.
+"""Leak-free data preparation for LSTM next-M-minute goal prediction.
 
 Only three tables produced by the scraper pipeline are needed:
     1. ``events``     — pitch coordinates, touches, passes, shots, cards, goals.

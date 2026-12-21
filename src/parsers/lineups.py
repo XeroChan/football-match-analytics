@@ -1,8 +1,4 @@
-"""
-lineups.py
-==========
-Parsers for player rosters/lineups (`players_df`) and tactical formations (`formations_df`).
-"""
+"""Parsers for player rosters (`players_df`) and tactical formations."""
 
 from __future__ import annotations
 
@@ -68,10 +64,10 @@ def parse_formations(
     match_data: dict[str, Any],
     players_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """
-    Extracts team tactical formations and active pitch coordinates per player slot
-    across match minute intervals (`home.formations` and `away.formations`), including
-    both on-pitch slots (`slot_number` 1..11) and bench slots (`slot_number` 0).
+    """Extracts team tactical formations and player coordinates per interval.
+
+    Reads `home.formations` and `away.formations`, including both on-pitch slots
+    (`slot_number` 1..11) and bench slots (`slot_number` 0).
     """
     player_meta = build_player_lookup(players_df)
     rows: list[dict[str, Any]] = []

@@ -1,9 +1,4 @@
-"""
-events.py
-=========
-Parses chronological match events (`events` + `home/away.incidentEvents`) and infers
-pass receivers.
-"""
+"""Parse chronological match events and infer pass receivers."""
 
 from __future__ import annotations
 
@@ -54,8 +49,8 @@ FLOAT_EVENT_COLUMNS: tuple[str, ...] = ("x", "y", "end_x", "end_y", "pass_length
 
 
 class _MergedEventView:
-    """
-    Read-through view over a primary `events` dict and its matching `incidentEvents` dict(s).
+    """Read-through view over an event dict and matching `incidentEvents` dicts.
+
     Calling `.get(key)` reads `key` from every underlying source dict (so coverage tests only
     record fields that `parse_events` actually queries) and returns the first non-null value.
     """
@@ -88,9 +83,10 @@ def _merge_event_lists(lists: list[list[Any]]) -> list[Any]:
 
 
 def enrich_with_pass_receivers(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Adds pass receiver columns (`receiver_id`, `receiver_name`, `receiver_is_first_eleven`)
-    for successful pass events by looking at the next chronological player event in the same period.
+    """Adds inferred pass receiver columns to successful pass events.
+
+    Populates `receiver_id`, `receiver_name`, and `receiver_is_first_eleven` from the next
+    chronological player event in the same period.
     """
     if df.empty:
         return df
@@ -134,10 +130,10 @@ def parse_events(
     match_data: dict[str, Any],
     players_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """
-    Parses ALL chronological match events from `matchCentreData["events"]` for both teams,
-    enriching every row with team/player metadata, flattened qualifiers, and inferred pass
-    receiver columns.
+    """Parses chronological match events for both teams.
+
+    Enriches `matchCentreData["events"]` rows with team/player metadata, flattened qualifiers,
+    and inferred pass receiver columns.
     """
     events = match_data.get("events") or []
     if not events:

@@ -1,8 +1,6 @@
-"""
-exporter.py
-===========
-Handles persisting raw WhoScored JSON payloads and structured Pandas DataFrames
-to disk (CSV in `output/`) with deterministic filenames.
+"""Persist raw WhoScored JSON payloads and structured CSV tables to disk.
+
+Writes deterministic filenames under `output/` and `data/raw/`.
 """
 
 from __future__ import annotations
@@ -22,11 +20,12 @@ logger = logging.getLogger(__name__)
 
 
 class MatchDataExporter:
-    """
-    Exports the raw `matchCentreData` JSON to `raw_dir` and CSV tables (`events`, `players`,
-    `formations`, `metadata`, `player_stats`, `team_stats`, `shot_zones`, `minute_mapping`,
-    `lookups`, `common_events`) to `output_dir`, plus multi-match combined datasets to
-    `combined_dir` (`output/combined/`).
+    """Exports raw matchCentreData JSON and structured CSV tables.
+
+    Writes raw backups to `raw_dir`, per-match CSV tables (`events`, `players`,
+    `formations`, `metadata`, `player_stats`, `team_stats`, `shot_zones`,
+    `minute_mapping`, `lookups`, `common_events`) to `output_dir`, and joined
+    multi-match datasets to `combined_dir` (`output/combined/`).
     """
 
     def __init__(
@@ -136,9 +135,9 @@ class MatchDataExporter:
         raw_json_path: str | Path | None = None,
         overwrite_raw_json: bool = False,
     ) -> ExportedFiles:
-        """
-        Saves the raw JSON backup (unless an existing `raw_json_path` is provided)
-        and exports all non-empty structured tables to CSV.
+        """Saves the raw JSON backup and exports all non-empty tables to CSV.
+
+        Skips writing the raw JSON when an existing `raw_json_path` is provided.
         """
         prefix = self._build_file_prefix(match_data)
         if raw_json_path is not None:
@@ -160,9 +159,9 @@ class MatchDataExporter:
         datasets: Sequence[ParsedMatchDataset],
         prefix: str = "combined",
     ) -> tuple[ParsedMatchDataset, ExportedFiles]:
-        """
-        Combines multiple `ParsedMatchDataset` instances into one dataset and exports
-        all non-empty tables as CSV to `self.combined_dir`.
+        """Combines multiple `ParsedMatchDataset` instances and exports CSVs.
+
+        Writes all non-empty combined tables to `self.combined_dir`.
         """
         combined_dataset = ParsedMatchDataset.combine(datasets)
         exported = ExportedFiles(

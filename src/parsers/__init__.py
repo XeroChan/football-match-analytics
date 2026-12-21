@@ -1,9 +1,4 @@
-"""
-parsers
-=======
-Domain-specific sub-parsers that transform sections of WhoScored `matchCentreData`
-into flat Pandas DataFrames.
-"""
+"""Sub-parsers for WhoScored `matchCentreData` sections."""
 
 from __future__ import annotations
 

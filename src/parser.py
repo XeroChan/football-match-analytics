@@ -1,8 +1,7 @@
-"""
-parser.py
-=========
-Orchestrates all sub-parsers in `src.parsers` to transform raw WhoScored
-`matchCentreData` JSON into a `ParsedMatchDataset` of 10 structured Pandas DataFrames.
+"""Orchestrate sub-parsers to transform raw WhoScored JSON into a dataset.
+
+Produces a `ParsedMatchDataset` of 10 structured Pandas DataFrames from
+`matchCentreData` payloads using the functions in `src.parsers`.
 """
 
 from __future__ import annotations

@@ -1,9 +1,7 @@
-"""
-test_predict_live.py
-====================
-Unit tests for ``src.predict_live`` verifying URL parsing, live window extraction,
-incomplete-minute dropping, halftone isolation, scaling + Platt calibration,
-and integration on real raw JSON files.
+"""Unit tests for ``src.predict_live``.
+
+Verifies URL parsing, live window extraction, incomplete-minute dropping,
+halftime isolation, scaling and Platt calibration, and real raw JSON integration.
 """
 
 from __future__ import annotations
@@ -36,8 +34,7 @@ def _make_raw_match_payload(
     away_minutes: list[tuple[int, int]],
     include_stats: bool = True,
 ) -> dict[str, Any]:
-    """
-    Builds a minimal WhoScored ``matchCentreData`` dict for testing live prediction.
+    """Builds a minimal WhoScored ``matchCentreData`` dict for testing.
 
     Args:
         home_minutes: List of ``(period_value, expanded_minute)`` pairs for Home events.
@@ -151,9 +148,10 @@ def test_extract_match_id_from_url_variants() -> None:
 
 
 def test_extract_latest_windows_drops_incomplete_minute_and_respects_half() -> None:
-    """
-    Verifies that ``drop_incomplete_minute=True`` excludes minute ``t_now``,
-    that Period 2 windows stay inside Period 2, and that < L minutes raises ``ValueError``.
+    """Verifies incomplete-minute dropping, half isolation, and short-match errors.
+
+    Checks ``drop_incomplete_minute=True`` excludes ``t_now``, Period 2 windows stay
+    inside Period 2, and fewer than L minutes raises ``ValueError``.
     """
     p1 = [(1, 0), (1, 45)]
     p2 = [(2, 46), (2, 60)]
@@ -212,9 +210,10 @@ def test_extract_latest_windows_handles_empty_team_stats() -> None:
 
 
 def test_predict_match_snapshot_scaling_and_platt_calibration() -> None:
-    """
-    Verifies z-score scaling, [-5, 5] clipping, Platt calibration math,
-    and combined any-goal probability.
+    """Verifies scaling, clipping, Platt calibration, and any-goal probability.
+
+    Exercises z-score scaling, [-5, 5] clipping, Platt calibration math, and the
+    combined probability that either team scores.
     """
     raw = _make_raw_match_payload(
         home_minutes=[(1, 0), (1, 14)],
@@ -297,9 +296,10 @@ def test_checkpoint_uses_residual_skip_detection() -> None:
 
 
 def test_checkpoint_num_aux_targets_and_torch_roundtrip(tmp_path: Any) -> None:
-    """
-    Verifies auxiliary head detection for legacy vs multi-task checkpoints and exercises
-    ``load_lstm_checkpoint`` end-to-end on a real saved multi-task residual ``.pt`` file.
+    """Verifies auxiliary head detection and checkpoint round-trip loading.
+
+    Tests legacy vs multi-task checkpoints and exercises ``load_lstm_checkpoint``
+    end-to-end on a saved multi-task residual ``.pt`` file.
     """
     assert _checkpoint_num_aux_targets({"model_state_dict": {"head.weight": None}}) == 0
     assert _checkpoint_num_aux_targets({"num_aux_targets": 2, "model_state_dict": {}}) == 2

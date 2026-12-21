@@ -1,7 +1,4 @@
-"""
-predict_live.py
-===============
-Live and offline match goal-probability predictor using a trained PyTorch LSTM checkpoint.
+"""Live and offline goal-probability predictor using a trained PyTorch LSTM.
 
 How the pipeline works on an ongoing match
 ------------------------------------------
@@ -134,8 +131,7 @@ class LiveMatchPrediction:
 
 
 def resolve_default_model_path(explicit_path: Path | str | None = None) -> Path:
-    """
-    Resolves the path to the trained PyTorch ``.pt`` checkpoint.
+    """Resolves the path to the trained PyTorch ``.pt`` checkpoint.
 
     Args:
         explicit_path: User-supplied checkpoint path. When ``None``, checks ``cfg.model_path``
@@ -158,8 +154,7 @@ def resolve_default_model_path(explicit_path: Path | str | None = None) -> Path:
 
 
 def extract_match_id_from_url(url_or_id: str) -> int:
-    """
-    Extracts the numeric WhoScored ``match_id`` from a Match Centre URL or integer string.
+    """Extracts the numeric WhoScored ``match_id`` from a URL or integer string.
 
     Args:
         url_or_id: Full WhoScored URL (e.g.
@@ -258,8 +253,7 @@ def extract_latest_windows(
     horizon_minutes: int | None = None,
     drop_incomplete_minute: bool = True,
 ) -> dict[str, LiveTeamWindow]:
-    """
-    Extracts the latest ``sequence_length``-minute window in the current half for Home and Away.
+    """Extracts the latest ``sequence_length``-minute window for Home and Away.
 
     Cumulative features are computed over the full match from ``0'`` up to the current minute,
     then only the latest ``L``-minute window inside the active half is returned for inference.
@@ -317,8 +311,7 @@ def extract_all_windows(
     sequence_length: int | None = None,
     horizon_minutes: int | None = None,
 ) -> tuple[np.ndarray, pd.DataFrame]:
-    """
-    Slices every valid ``sequence_length``-minute window accumulated so far in each regular half.
+    """Slices every valid ``sequence_length``-minute window in each regular half.
 
     Unlike training ``build_sequences``, this does **not** discard the most recent ``M`` minutes,
     allowing you to inspect probabilities right up to the latest available minute.
@@ -397,8 +390,7 @@ def scale_sequence(
     feature_std: np.ndarray,
     clip_z: float = 5.0,
 ) -> np.ndarray:
-    """
-    Standardizes a ``(L, F)`` or ``(N, L, F)`` array with the training scaler statistics.
+    """Standardizes a ``(L, F)`` or ``(N, L, F)`` array with training scaler stats.
 
     Args:
         raw_features: Unscaled feature tensor.
@@ -422,8 +414,7 @@ def calibrate_logit(
     platt_a: float,
     platt_b: float,
 ) -> float | np.ndarray:
-    """
-    Converts raw model logits into calibrated probabilities via Platt scaling.
+    """Converts raw model logits into calibrated probabilities via Platt scaling.
 
     Args:
         logit: Raw logit scalar or NumPy array returned by ``GoalPredictorLSTM``.
@@ -476,8 +467,7 @@ def _checkpoint_mlp_hidden_size(ckpt: Mapping[str, Any]) -> int:
 def load_lstm_checkpoint(
     model_path: Path | str | None = None,
 ) -> tuple[Callable[[np.ndarray], np.ndarray], dict[str, Any]]:
-    """
-    Loads the trained ``GoalPredictorLSTM`` weights and metadata from a ``.pt`` checkpoint.
+    """Loads trained ``GoalPredictorLSTM`` weights and metadata from a ``.pt`` file.
 
     Automatically supports standard LSTM checkpoints, residual-skip checkpoints
     (``use_residual_skip=True`` or ``skip.*`` parameters), and multi-task checkpoints
@@ -599,8 +589,7 @@ def predict_match_snapshot(
     ckpt: dict[str, Any],
     drop_incomplete_minute: bool = True,
 ) -> LiveMatchPrediction:
-    """
-    Runs a live next-``M``-minute goal prediction on the latest window of a match.
+    """Runs a live next-``M``-minute goal prediction on the latest match window.
 
     Args:
         raw_data: Raw WhoScored ``matchCentreData`` dictionary.
@@ -668,8 +657,7 @@ def predict_match_history(
     predict_logits_fn: Callable[[np.ndarray], np.ndarray],
     ckpt: dict[str, Any],
 ) -> pd.DataFrame:
-    """
-    Scores every valid ``L``-minute window observed so far in the match.
+    """Scores every valid ``L``-minute window observed so far in the match.
 
     Args:
         raw_data: Raw WhoScored ``matchCentreData`` dictionary.
@@ -720,16 +708,15 @@ def format_prediction(pred: LiveMatchPrediction) -> str:
         f"Match {pred.match_id} | Half {h.period_value} | Window {window_str} "
         f"-> Next {pred.horizon_minutes} min ({next_str})"
     )
-    return "\n".join(
-        [
-            "=" * 72,
-            header,
-            f"  Home ({h.team_name:<22}): {h.goal_probability:6.2%}  (score_diff: {h.score_diff:+d})",
-            f"  Away ({a.team_name:<22}): {a.goal_probability:6.2%}  (score_diff: {a.score_diff:+d})",
-            f"  Any team scores next {pred.horizon_minutes}m     : {pred.any_goal_probability:6.2%}",
-            "=" * 72,
-        ],
-    )
+    lines = [
+    "=" * 72,
+    header,
+    f"  Home ({h.team_name:<22}): {h.goal_probability:6.2%}  (score_diff: {h.score_diff:+d})",
+    f"  Away ({a.team_name:<22}): {a.goal_probability:6.2%}  (score_diff: {a.score_diff:+d})",
+    f"  Any team scores next {pred.horizon_minutes}m     : {pred.any_goal_probability:6.2%}",
+    "=" * 72,
+    ]
+    return "\n".join(lines)
 
 
 def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

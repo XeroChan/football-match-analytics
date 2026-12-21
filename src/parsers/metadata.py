@@ -1,10 +1,4 @@
-"""
-metadata.py
-===========
-Parsers for match-level metadata (`metadata_df`), period/minute mappings
-(`minute_mapping_df`), lookup dictionaries (`lookups_df`), and `commonEvents`
-(`common_events_df`).
-"""
+"""Parsers for match metadata, minute mappings, lookups, and common events."""
 
 from __future__ import annotations
 
@@ -115,9 +109,9 @@ def parse_minute_mapping(match_data: dict[str, Any]) -> pd.DataFrame:
 
 
 def parse_lookups(match_data: dict[str, Any]) -> pd.DataFrame:
-    """
-    Exports WhoScored's ID -> name dictionaries as one long lookup table:
-    `event_type` (`_matchCentreEventTypeJson`, used by `satisfied_events_types`) and
+    """Exports WhoScored ID-to-name dictionaries as a long lookup table.
+
+    Includes `event_type` (`_matchCentreEventTypeJson`, used by `satisfied_events_types`) and
     `formation` (`_formationIdNameMappings`).
     """
     rows: list[dict[str, Any]] = []
@@ -134,11 +128,11 @@ def parse_lookups(match_data: dict[str, Any]) -> pd.DataFrame:
 
 
 def parse_common_events(match_data: dict[str, Any]) -> pd.DataFrame:
-    """
-    Flattens `commonEvents`. The list is empty for most matches and its item schema
-    is not fixed, so dict items are normalized with `pd.json_normalize` (nested keys
-    joined with `_`, lists kept as JSON strings) and every item is also preserved
-    verbatim in `raw_json` so no information is lost.
+    """Flattens `commonEvents` into a normalized DataFrame.
+
+    The list is empty for most matches and its item schema is not fixed, so dict items are
+    normalized with `pd.json_normalize` (nested keys joined with `_`, lists kept as JSON
+    strings) and every item is also preserved verbatim in `raw_json` so no information is lost.
     """
     items = match_data.get("commonEvents") or []
     if not isinstance(items, list) or not items:

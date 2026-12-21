@@ -1,8 +1,4 @@
-"""
-qualifiers.py
-=============
-Qualifier mapping tables and flattening logic for WhoScored event `qualifiers` lists.
-"""
+"""Mapping tables and flattening logic for WhoScored event `qualifiers`."""
 
 from __future__ import annotations
 

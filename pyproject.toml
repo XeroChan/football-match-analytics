@@ -27,7 +27,7 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S105", "FURB189"]
+"tests/*" = ["hardcoded-password-string", "subclass-builtin"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

@@ -1,9 +1,7 @@
-"""
-test_lstm_data.py
-=================
-Unit tests for ``src.lstm_data`` verifying causal feature construction, own-goal
-attribution, halftime isolation, direct summation of ``team_stats`` increments,
-and leak-free match-level splitting/scaling.
+"""Unit tests for ``src.lstm_data``.
+
+Verifies causal feature construction, own-goal attribution, halftime isolation,
+direct summation of ``team_stats`` increments, and leak-free splitting/scaling.
 """
 
 from __future__ import annotations
@@ -111,9 +109,10 @@ def _empty_team_stats() -> pd.DataFrame:
 
 
 def test_own_goal_credited_to_opponent() -> None:
-    """
-    Verifies that an own goal by Home (team 100) at minute 20 counts as a future
-    goal for Away (team 200) in minutes 10..19 and updates ``score_diff`` from minute 20+.
+    """Verifies own goals count as opponent goals and update ``score_diff``.
+
+    An own goal by Home (team 100) at minute 20 counts as a future goal for Away
+    (team 200) in minutes 10..19 and updates ``score_diff`` from minute 20+.
     """
     events_df = pd.DataFrame(
         [
@@ -150,9 +149,10 @@ def test_own_goal_credited_to_opponent() -> None:
 
 
 def test_label_strictly_future_and_causal() -> None:
-    """
-    Verifies that a goal at minute t does NOT mark minute t itself as ``goal_next_m == 1``,
-    and that future events at t+1 do not leak backward into features at minute t.
+    """Verifies goal labels are strictly future and features are causal.
+
+    A goal at minute t must not mark minute t as ``goal_next_m == 1``, and future
+    events at t+1 must not leak backward into features at minute t.
     """
     events_base = [
         _make_event(expanded_minute=0, team_id=100, x=40.0, end_x=45.0),
@@ -207,9 +207,10 @@ def test_label_strictly_future_and_causal() -> None:
 
 
 def test_halftime_boundary_isolation() -> None:
-    """
-    Verifies that a goal early in Period 2 does not mark late Period 1 rows as positive,
-    and that ``build_sequences`` never creates a window spanning across halftime.
+    """Verifies halftime boundaries isolate labels and sequences.
+
+    A goal early in Period 2 must not mark late Period 1 rows as positive, and
+    ``build_sequences`` must never create a window spanning across halftime.
     """
     events_df = pd.DataFrame(
         [
@@ -256,9 +257,10 @@ def test_halftime_boundary_isolation() -> None:
 
 
 def test_team_stats_summed_not_differenced() -> None:
-    """
-    Verifies that decreasing per-minute ``possession`` and ``clearances`` rows in ``team_stats``
-    are summed directly rather than differenced with ``LAG``.
+    """Verifies ``team_stats`` rows are summed directly, not differenced.
+
+    Decreasing per-minute ``possession`` and ``clearances`` rows must be summed
+    rather than differenced with ``LAG``.
     """
     events_df = pd.DataFrame(
         [
@@ -293,9 +295,10 @@ def test_team_stats_summed_not_differenced() -> None:
 
 
 def test_split_by_match_and_train_only_scaling() -> None:
-    """
-    Verifies zero match overlap across splits, train-only scaler fitting, finite float32 tensors,
-    and expected shapes ``(N, L, 20)``.
+    """Verifies match-disjoint splits, train-only scaling, and tensor shapes.
+
+    Checks zero match overlap across splits, train-only scaler fitting, finite
+    float32 tensors, and expected feature shapes.
     """
     events_rows = []
     meta_rows = []
@@ -357,9 +360,10 @@ def test_split_by_match_and_train_only_scaling() -> None:
 
 
 def test_save_and_load_dataset_bundle_roundtrip(tmp_path: Path) -> None:
-    """
-    Verifies that ``save_dataset_bundle`` and ``load_dataset_bundle`` preserve arrays,
-    scaler statistics, and metadata DataFrames without Python object pickling.
+    """Verifies dataset bundle save/load round-trip without pickling.
+
+    Checks that ``save_dataset_bundle`` and ``load_dataset_bundle`` preserve arrays,
+    scaler statistics, and metadata DataFrames.
     """
     events_rows = []
     meta_rows = []
@@ -415,9 +419,10 @@ def test_save_and_load_dataset_bundle_roundtrip(tmp_path: Path) -> None:
 
 
 def test_auxiliary_targets_causal_and_roundtrip(tmp_path: Path) -> None:
-    """
-    Verifies ``shot_in_box_next_m`` and ``high_xg_next_m`` only look strictly ahead
-    in ``(t, t + M]`` within the same half and round-trip through ``save_dataset_bundle``.
+    """Verifies auxiliary targets are causal and round-trip in bundles.
+
+    Checks that ``shot_in_box_next_m`` and ``high_xg_next_m`` only look strictly ahead
+    in ``(t, t + M]`` within the same half and survive ``save_dataset_bundle``.
     """
     events_rows = []
     meta_rows = []
@@ -427,7 +432,7 @@ def test_auxiliary_targets_causal_and_roundtrip(tmp_path: Path) -> None:
         events_rows.extend(
             [
                 _make_event(match_id=mid, period_value=1, team_id=home_id, expanded_minute=0),
-                # Penalty / big box shot at minute 16 -> high xG (>= 0.15) & shot in box for (11..15).
+                # Penalty / big box shot at min 16 -> high xG (>= 0.15) & box shot for (11..15).
                 _make_event(
                     match_id=mid,
                     period_value=1,

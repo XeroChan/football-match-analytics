@@ -1,9 +1,4 @@
-"""
-test_scraper_exporter.py
-========================
-Unit and integration tests for the Web -> Raw JSON boundary (`WhoScoredScraper`) and
-the Dataset -> CSV boundary (`MatchDataExporter`).
-"""
+"""Unit and integration tests for `WhoScoredScraper` and `MatchDataExporter`."""
 
 from __future__ import annotations
 
@@ -22,9 +17,10 @@ from tests.conftest import RAW_DIR, RAW_FILES
 
 
 def test_scraper_html_fallback_preserves_lookup_tables() -> None:
-    """
-    Checks that `WhoScoredScraper.extract_all_from_html` recovers `matchCentreData` plus
-    every auxiliary dictionary in `SAVED_PAGE_ARG_MAP` just like the primary JS path.
+    """Checks HTML fallback preserves `matchCentreData` and lookup tables.
+
+    Verifies `extract_all_from_html` recovers every dictionary in
+    `SAVED_PAGE_ARG_MAP` just like the primary JS path.
     """
     html = """
     <script>
@@ -347,9 +343,10 @@ def test_main_run_pipeline_respects_delay_seconds(
 
 
 def test_exporter_raw_json_overwrite_and_reuse(tmp_path: Path) -> None:
-    """
-    Checks that `save_raw_json(overwrite=True)` updates existing files and
-    `export_all(raw_json_path=...)` skips redundant writes.
+    """Checks raw JSON overwrite behavior and redundant write skipping.
+
+    Verifies `save_raw_json(overwrite=True)` updates existing files and
+    `export_all(raw_json_path=...)` avoids rewriting JSON.
     """
     exporter = MatchDataExporter(output_dir=tmp_path / "output", raw_dir=tmp_path / "raw")
     payload_v1 = {"matchId": 101, "score": "1 : 0", "home": {"name": "A"}, "away": {"name": "B"}}
@@ -373,10 +370,7 @@ def test_exporter_raw_json_overwrite_and_reuse(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not RAW_FILES, reason=f"No raw JSON files in {RAW_DIR}")
 def test_exporter_round_trip_csv(tmp_path: Path) -> None:
-    """
-    Checks that `MatchDataExporter.export_all` writes every non-empty table to CSV
-    and that reloading those files preserves row counts and column schemas.
-    """
+    """Checks CSV export round-trip preserves row counts and column schemas."""
     raw = json.loads(RAW_FILES[0].read_text(encoding="utf-8"))
     dataset = parse_match(raw)
     exporter = MatchDataExporter(output_dir=tmp_path / "output", raw_dir=tmp_path / "raw")
@@ -393,10 +387,7 @@ def test_exporter_round_trip_csv(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(len(RAW_FILES) < 2, reason=f"Need at least 2 raw JSON files in {RAW_DIR}")
 def test_exporter_combined_catalog_and_tables(tmp_path: Path) -> None:
-    """
-    Checks that `MatchDataExporter.export_combined` joins multiple `ParsedMatchDataset`
-    instances and writes combined CSVs into a separate `output/combined/` catalog.
-    """
+    """Checks combined export writes joined CSVs to `output/combined/`."""
     datasets = [parse_match(json.loads(f.read_text(encoding="utf-8"))) for f in RAW_FILES[:2]]
     exporter = MatchDataExporter(output_dir=tmp_path / "output", raw_dir=tmp_path / "raw")
     combined_ds, exported = exporter.export_combined(datasets)

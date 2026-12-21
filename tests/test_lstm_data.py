@@ -290,8 +290,8 @@ def test_team_stats_summed_not_differenced() -> None:
     )
     home = panel[panel["team_id"] == 100].set_index("t")
 
-    assert float(home.loc[2, "poss_share_cum"]) == pytest.approx(17.0 / 20.0, rel=1e-6)
-    assert float(home.loc[3, "clearances_diff_rate"]) == pytest.approx((4.0 - 1.0) / 4.0, rel=1e-6)
+    assert home.loc[2, "poss_share_cum"] == pytest.approx(17.0 / 20.0, rel=1e-6)
+    assert home.loc[3, "clearances_diff_rate"] == pytest.approx((4.0 - 1.0) / 4.0, rel=1e-6)
 
 
 def test_split_by_match_and_train_only_scaling() -> None:
@@ -629,11 +629,11 @@ def test_rolling_5m_features_causal_and_half_isolated() -> None:
     home_p2 = panel[(panel["team_id"] == 100) & (panel["period_value"] == 2)].set_index("t")
 
     for col in ("box_touches_5m", "shots_in_box_5m"):
-        assert float(home_p1.loc[9, col]) == pytest.approx(0.0)
+        assert home_p1.loc[9, col] == pytest.approx(0.0)
         assert np.allclose(home_p1.loc[10:11, col], 1.0)
         assert np.allclose(home_p1.loc[12:14, col], 2.0)
         assert np.allclose(home_p1.loc[15:16, col], 1.0)
-        assert float(home_p1.loc[17, col]) == pytest.approx(0.0)
-        assert float(home_p1.loc[45, col]) == pytest.approx(1.0)
+        assert home_p1.loc[17, col] == pytest.approx(0.0)
+        assert home_p1.loc[45, col] == pytest.approx(1.0)
         # Period 1 minute 45 must not bleed into Period 2 minute 46.
-        assert float(home_p2.loc[46, col]) == pytest.approx(0.0)
+        assert home_p2.loc[46, col] == pytest.approx(0.0)

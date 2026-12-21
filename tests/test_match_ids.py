@@ -42,8 +42,8 @@ def test_no_duplicate_match_ids_within_competition() -> None:
             details = ", ".join(f"{mid} (x{cnt})" for mid, cnt in repeated)
             duplicates.append(f"{competition}: {details}")
 
-    assert not duplicates, (
-        "Duplicate match ID(s) found within competitions:\n  " + "\n  ".join(duplicates)
+    assert not duplicates, "Duplicate match ID(s) found within competitions:\n  " + "\n  ".join(
+        duplicates
     )
 
 
@@ -57,9 +57,8 @@ def test_no_duplicate_match_ids_across_competitions() -> None:
     cross_duplicates = sorted(
         (mid, comps) for mid, comps in competitions_by_id.items() if len(comps) > 1
     )
-    assert not cross_duplicates, (
-        "Match ID(s) found in multiple competitions:\n  "
-        + "\n  ".join(f"{mid}: {', '.join(comps)}" for mid, comps in cross_duplicates)
+    assert not cross_duplicates, "Match ID(s) found in multiple competitions:\n  " + "\n  ".join(
+        f"{mid}: {', '.join(comps)}" for mid, comps in cross_duplicates
     )
 
 
@@ -68,9 +67,8 @@ def test_default_match_ids_has_no_duplicates() -> None:
     assert flatten_match_ids(MATCH_IDS_BY_SEASON) == DEFAULT_MATCH_IDS
     counts = Counter(DEFAULT_MATCH_IDS)
     duplicates = sorted((mid, cnt) for mid, cnt in counts.items() if cnt > 1)
-    assert not duplicates, (
-        "Duplicate match ID(s) found in DEFAULT_MATCH_IDS:\n  "
-        + "\n  ".join(f"{mid} (x{cnt})" for mid, cnt in duplicates)
+    assert not duplicates, "Duplicate match ID(s) found in DEFAULT_MATCH_IDS:\n  " + "\n  ".join(
+        f"{mid} (x{cnt})" for mid, cnt in duplicates
     )
 
 
@@ -85,8 +83,7 @@ def test_save_and_load_match_ids_roundtrip(tmp_path: Path) -> None:
     }
     formatted = format_match_ids_json(sample)
     assert (
-        '    "2023/24": [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111],'
-        in formatted
+        '    "2023/24": [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111],' in formatted
     )
     assert '    "2024/25": []' in formatted
     assert '  "Empty League": {}' in formatted
@@ -99,6 +96,7 @@ def test_save_and_load_match_ids_roundtrip(tmp_path: Path) -> None:
 
 def test_find_whoscored_page_selects_matching_tab() -> None:
     """Picks the whoscored.com tab regardless of tab order and fails clearly when missing."""
+
     class _Page:
         def __init__(self, url: str) -> None:
             self.url = url
@@ -254,10 +252,28 @@ def test_is_match_finished_and_extract_filtering() -> None:
 
     payload = {"tournaments": [{"stageId": 22076, "matches": [*finished_cases, *unplayed_cases]}]}
     assert extract_stage_match_ids(payload, 22076, only_finished=True, now_utc=now) == [
-        1, 2, 3, 4, 5, 6,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
     ]
     assert extract_stage_match_ids(payload, 22076, only_finished=False, now_utc=now) == [
-        1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
     ]
 
 

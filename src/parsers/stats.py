@@ -60,7 +60,8 @@ def parse_player_stats(match_data: dict[str, Any]) -> pd.DataFrame:
                 )
 
     return sort_long_table(
-        pd.DataFrame(rows), ["team_side", "player_id", "stat_name", "minute"],
+        pd.DataFrame(rows),
+        ["team_side", "player_id", "stat_name", "minute"],
     )
 
 
@@ -73,7 +74,8 @@ def parse_team_stats(match_data: dict[str, Any]) -> pd.DataFrame:
 
     for team, base in iter_teams(match_data):
         for stat_name, minute, value in _flatten_minute_stats(
-            team.get("stats"), skip_keys=SKIPPED_TEAM_STAT_KEYS,
+            team.get("stats"),
+            skip_keys=SKIPPED_TEAM_STAT_KEYS,
         ):
             rows.append({**base, "stat_name": stat_name, "minute": minute, "value": value})
 

@@ -193,9 +193,9 @@ def _build_live_panel(raw_data: dict[str, Any], horizon_minutes: int) -> pd.Data
 
     team_stats_df = dataset.team_stats_df
     if team_stats_df.empty:
-        team_stats_df = pd.DataFrame({
-            col: pd.Series(dtype=dtype) for col, dtype in _EMPTY_TEAM_STATS_DTYPES.items()
-        })
+        team_stats_df = pd.DataFrame(
+            {col: pd.Series(dtype=dtype) for col, dtype in _EMPTY_TEAM_STATS_DTYPES.items()}
+        )
 
     panel = build_minute_panel_from_frames(
         dataset.events_df,
@@ -217,9 +217,7 @@ def _select_team_window(
     drop_incomplete_minute: bool,
 ) -> LiveTeamWindow:
     """Slices the single latest contiguous ``sequence_length``-minute window for one team."""
-    side_mask = (
-        half_panel["is_home"] >= 0.5 if is_home_team else half_panel["is_home"] < 0.5
-    )
+    side_mask = half_panel["is_home"] >= 0.5 if is_home_team else half_panel["is_home"] < 0.5
     team_df = half_panel[side_mask].sort_values("t")
     if drop_incomplete_minute and len(team_df) > 1:
         team_df = team_df.iloc[:-1]
@@ -295,10 +293,20 @@ def extract_latest_windows(
 
     return {
         "home": _select_team_window(
-            half_panel, "home", True, feature_names, sequence_length, drop_incomplete_minute,
+            half_panel,
+            "home",
+            True,
+            feature_names,
+            sequence_length,
+            drop_incomplete_minute,
         ),
         "away": _select_team_window(
-            half_panel, "away", False, feature_names, sequence_length, drop_incomplete_minute,
+            half_panel,
+            "away",
+            False,
+            feature_names,
+            sequence_length,
+            drop_incomplete_minute,
         ),
     }
 
@@ -352,23 +360,33 @@ def extract_all_windows(
                 continue
             row = panel.iloc[end_pos]
             windows.append(feat_mat[pos[local_i - span : local_i + 1]])
-            meta_rows.append({
-                "match_id": int(row["match_id"]),
-                "team_id": int(row["team_id"]),
-                "team_name": str(row["team_name"]),
-                "is_home": float(row["is_home"]),
-                "period_value": int(row["period_value"]),
-                "window_start_minute": int(minutes[start_pos]),
-                "minute": int(minutes[end_pos]),
-                "score_diff": round(float(row["score_diff"])),
-            })
+            meta_rows.append(
+                {
+                    "match_id": int(row["match_id"]),
+                    "team_id": int(row["team_id"]),
+                    "team_name": str(row["team_name"]),
+                    "is_home": float(row["is_home"]),
+                    "period_value": int(row["period_value"]),
+                    "window_start_minute": int(minutes[start_pos]),
+                    "minute": int(minutes[end_pos]),
+                    "score_diff": round(float(row["score_diff"])),
+                }
+            )
 
     if not windows:
         empty_x = np.empty((0, sequence_length, len(feature_names)), dtype=np.float32)
-        return empty_x, pd.DataFrame(columns=[
-            "match_id", "team_id", "team_name", "is_home",
-            "period_value", "window_start_minute", "minute", "score_diff",
-        ])
+        return empty_x, pd.DataFrame(
+            columns=[
+                "match_id",
+                "team_id",
+                "team_name",
+                "is_home",
+                "period_value",
+                "window_start_minute",
+                "minute",
+                "score_diff",
+            ]
+        )
 
     return np.stack(windows, axis=0).astype(np.float32), pd.DataFrame(meta_rows)
 
@@ -533,9 +551,7 @@ def load_lstm_checkpoint(
             head_in = mlp_hidden_size if mlp_hidden_size > 0 else hidden_size
             self.head = nn.Linear(head_in, 1)
             self.skip = nn.Linear(num_features, 1, bias=False) if use_residual_skip else None
-            self.aux_head = (
-                nn.Linear(head_in, num_aux_targets) if num_aux_targets > 0 else None
-            )
+            self.aux_head = nn.Linear(head_in, num_aux_targets) if num_aux_targets > 0 else None
             self.aux_skip = (
                 nn.Linear(num_features, num_aux_targets, bias=False)
                 if (use_residual_skip and num_aux_targets > 0)
@@ -704,14 +720,16 @@ def format_prediction(pred: LiveMatchPrediction) -> str:
         f"Match {pred.match_id} | Half {h.period_value} | Window {window_str} "
         f"-> Next {pred.horizon_minutes} min ({next_str})"
     )
-    return "\n".join([
-        "=" * 72,
-        header,
-        f"  Home ({h.team_name:<22}): {h.goal_probability:6.2%}  (score_diff: {h.score_diff:+d})",
-        f"  Away ({a.team_name:<22}): {a.goal_probability:6.2%}  (score_diff: {a.score_diff:+d})",
-        f"  Any team scores next {pred.horizon_minutes}m     : {pred.any_goal_probability:6.2%}",
-        "=" * 72,
-    ])
+    return "\n".join(
+        [
+            "=" * 72,
+            header,
+            f"  Home ({h.team_name:<22}): {h.goal_probability:6.2%}  (score_diff: {h.score_diff:+d})",
+            f"  Away ({a.team_name:<22}): {a.goal_probability:6.2%}  (score_diff: {a.score_diff:+d})",
+            f"  Any team scores next {pred.horizon_minutes}m     : {pred.any_goal_probability:6.2%}",
+            "=" * 72,
+        ]
+    )
 
 
 def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -802,7 +820,10 @@ def _run_live(
                     print(hist.to_string(index=False))
                 else:
                     pred = predict_match_snapshot(
-                        raw_data, predict_fn, ckpt, drop_incomplete_minute=drop_incomplete,
+                        raw_data,
+                        predict_fn,
+                        ckpt,
+                        drop_incomplete_minute=drop_incomplete,
                     )
                     print(format_prediction(pred))
             except (WhoScoredScraperError, ValueError) as exc:

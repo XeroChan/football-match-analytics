@@ -48,30 +48,32 @@ def _make_raw_match_payload(
     event_id = 1
     for team_id, pairs in ((100, home_minutes), (200, away_minutes)):
         for period_val, minute in pairs:
-            events.append({
-                "id": event_id,
-                "eventId": event_id,
-                "minute": minute,
-                "second": 15,
-                "expandedMinute": minute,
-                "period": {
-                    "displayName": "FirstHalf" if period_val == 1 else "SecondHalf",
-                    "value": period_val,
-                },
-                "teamId": team_id,
-                "playerId": team_id + 1,
-                "type": {"displayName": "Pass", "value": 1},
-                "outcomeType": {"displayName": "Successful", "value": 1},
-                "isTouch": True,
-                "isShot": False,
-                "isGoal": False,
-                "x": 85.0 if team_id == 100 else 45.0,
-                "y": 50.0,
-                "endX": 88.0 if team_id == 100 else 48.0,
-                "endY": 50.0,
-                "qualifiers": [],
-                "satisfiedEventsTypes": [],
-            })
+            events.append(
+                {
+                    "id": event_id,
+                    "eventId": event_id,
+                    "minute": minute,
+                    "second": 15,
+                    "expandedMinute": minute,
+                    "period": {
+                        "displayName": "FirstHalf" if period_val == 1 else "SecondHalf",
+                        "value": period_val,
+                    },
+                    "teamId": team_id,
+                    "playerId": team_id + 1,
+                    "type": {"displayName": "Pass", "value": 1},
+                    "outcomeType": {"displayName": "Successful", "value": 1},
+                    "isTouch": True,
+                    "isShot": False,
+                    "isGoal": False,
+                    "x": 85.0 if team_id == 100 else 45.0,
+                    "y": 50.0,
+                    "endX": 88.0 if team_id == 100 else 48.0,
+                    "endY": 50.0,
+                    "qualifiers": [],
+                    "satisfiedEventsTypes": [],
+                }
+            )
             event_id += 1
 
     home_stats = {"possession": {"0": 6, "5": 8}, "clearances": {"1": 1}} if include_stats else {}
@@ -135,9 +137,12 @@ def _dummy_ckpt(seq_len: int = 10, horizon: int = 10) -> dict[str, Any]:
 
 def test_extract_match_id_from_url_variants() -> None:
     """Verifies match ID extraction from full WhoScored URLs, plain IDs, and invalid strings."""
-    assert extract_match_id_from_url(
-        "https://www.whoscored.com/matches/1821123/live/england-premier-league-southampton-aston-villa",
-    ) == 1821123
+    assert (
+        extract_match_id_from_url(
+            "https://www.whoscored.com/matches/1821123/live/england-premier-league-southampton-aston-villa",
+        )
+        == 1821123
+    )
     assert extract_match_id_from_url("https://www.whoscored.com/Matches/1729376/Live") == 1729376
     assert extract_match_id_from_url("  1821123  ") == 1821123
 
@@ -155,14 +160,22 @@ def test_extract_latest_windows_drops_incomplete_minute_and_respects_half() -> N
     raw = _make_raw_match_payload(home_minutes=[*p1, *p2], away_minutes=[*p1, *p2])
 
     win_drop = extract_latest_windows(
-        raw, FEATURE_NAMES, sequence_length=10, horizon_minutes=10, drop_incomplete_minute=True,
+        raw,
+        FEATURE_NAMES,
+        sequence_length=10,
+        horizon_minutes=10,
+        drop_incomplete_minute=True,
     )
     assert win_drop["home"].period_value == 2
     assert win_drop["home"].window_start_minute == 50
     assert win_drop["home"].window_end_minute == 59
 
     win_keep = extract_latest_windows(
-        raw, FEATURE_NAMES, sequence_length=10, horizon_minutes=10, drop_incomplete_minute=False,
+        raw,
+        FEATURE_NAMES,
+        sequence_length=10,
+        horizon_minutes=10,
+        drop_incomplete_minute=False,
     )
     assert win_keep["home"].window_start_minute == 51
     assert win_keep["home"].window_end_minute == 60
@@ -172,7 +185,10 @@ def test_extract_latest_windows_drops_incomplete_minute_and_respects_half() -> N
     raw_short = _make_raw_match_payload(home_minutes=short_p2, away_minutes=short_p2)
     with pytest.raises(ValueError, match="Not enough completed minutes"):
         extract_latest_windows(
-            raw_short, FEATURE_NAMES, sequence_length=10, drop_incomplete_minute=True,
+            raw_short,
+            FEATURE_NAMES,
+            sequence_length=10,
+            drop_incomplete_minute=True,
         )
 
 
@@ -184,7 +200,10 @@ def test_extract_latest_windows_handles_empty_team_stats() -> None:
         include_stats=False,
     )
     windows = extract_latest_windows(
-        raw, FEATURE_NAMES, sequence_length=10, drop_incomplete_minute=False,
+        raw,
+        FEATURE_NAMES,
+        sequence_length=10,
+        drop_incomplete_minute=False,
     )
     assert windows["home"].raw_features.shape == (10, len(FEATURE_NAMES))
     # Default possession share is 0.5 when no possession counts exist.
@@ -284,9 +303,14 @@ def test_checkpoint_num_aux_targets_and_torch_roundtrip(tmp_path: Any) -> None:
     """
     assert _checkpoint_num_aux_targets({"model_state_dict": {"head.weight": None}}) == 0
     assert _checkpoint_num_aux_targets({"num_aux_targets": 2, "model_state_dict": {}}) == 2
-    assert _checkpoint_num_aux_targets({
-        "model_state_dict": {"aux_head.weight": np.zeros((2, 16), dtype=np.float32)},
-    }) == 2
+    assert (
+        _checkpoint_num_aux_targets(
+            {
+                "model_state_dict": {"aux_head.weight": np.zeros((2, 16), dtype=np.float32)},
+            }
+        )
+        == 2
+    )
 
     torch = pytest.importorskip("torch")
     nn = torch.nn
@@ -312,21 +336,24 @@ def test_checkpoint_num_aux_targets_and_torch_roundtrip(tmp_path: Any) -> None:
     ref_model = DummyMultiTaskLSTM()
     ref_model.eval()
     ckpt_path = tmp_path / "multitask.pt"
-    torch.save({
-        "model_state_dict": ref_model.state_dict(),
-        "feature_names": list(FEATURE_NAMES),
-        "feature_mean": np.zeros(n_feat, dtype=np.float32),
-        "feature_std": np.ones(n_feat, dtype=np.float32),
-        "sequence_length": 10,
-        "horizon_minutes": 10,
-        "hidden_size": hidden,
-        "num_layers": 1,
-        "dropout": 0.0,
-        "use_residual_skip": True,
-        "num_aux_targets": 2,
-        "platt_a": 1.0,
-        "platt_b": 0.0,
-    }, ckpt_path)
+    torch.save(
+        {
+            "model_state_dict": ref_model.state_dict(),
+            "feature_names": list(FEATURE_NAMES),
+            "feature_mean": np.zeros(n_feat, dtype=np.float32),
+            "feature_std": np.ones(n_feat, dtype=np.float32),
+            "sequence_length": 10,
+            "horizon_minutes": 10,
+            "hidden_size": hidden,
+            "num_layers": 1,
+            "dropout": 0.0,
+            "use_residual_skip": True,
+            "num_aux_targets": 2,
+            "platt_a": 1.0,
+            "platt_b": 0.0,
+        },
+        ckpt_path,
+    )
 
     predict_fn, loaded_ckpt = load_lstm_checkpoint(ckpt_path)
     assert loaded_ckpt["num_aux_targets"] == 2
@@ -375,22 +402,25 @@ def test_checkpoint_two_branch_fusion_mlp_roundtrip(tmp_path: Path) -> None:
     ref_model = DummyTwoBranchLSTM()
     ref_model.eval()
     ckpt_path = tmp_path / "two_branch.pt"
-    torch.save({
-        "model_state_dict": ref_model.state_dict(),
-        "feature_names": list(FEATURE_NAMES),
-        "feature_mean": np.zeros(n_feat, dtype=np.float32),
-        "feature_std": np.ones(n_feat, dtype=np.float32),
-        "sequence_length": 10,
-        "horizon_minutes": 10,
-        "hidden_size": hidden,
-        "mlp_hidden_size": mlp_hidden,
-        "num_layers": 1,
-        "dropout": 0.0,
-        "use_residual_skip": True,
-        "num_aux_targets": 2,
-        "platt_a": 1.0,
-        "platt_b": 0.0,
-    }, ckpt_path)
+    torch.save(
+        {
+            "model_state_dict": ref_model.state_dict(),
+            "feature_names": list(FEATURE_NAMES),
+            "feature_mean": np.zeros(n_feat, dtype=np.float32),
+            "feature_std": np.ones(n_feat, dtype=np.float32),
+            "sequence_length": 10,
+            "horizon_minutes": 10,
+            "hidden_size": hidden,
+            "mlp_hidden_size": mlp_hidden,
+            "num_layers": 1,
+            "dropout": 0.0,
+            "use_residual_skip": True,
+            "num_aux_targets": 2,
+            "platt_a": 1.0,
+            "platt_b": 0.0,
+        },
+        ckpt_path,
+    )
 
     predict_fn, loaded_ckpt = load_lstm_checkpoint(ckpt_path)
     assert loaded_ckpt["mlp_hidden_size"] == mlp_hidden

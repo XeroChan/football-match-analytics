@@ -14,8 +14,7 @@ from typing import Any, TypeIs
 
 StageSpec = int | Sequence[int] | Mapping[str, int]
 
-MATCH_IDS_PATH: Path = Path(__file__).resolve(
-).parent.parent / "config" / "match_ids.json"
+MATCH_IDS_PATH: Path = Path(__file__).resolve().parent.parent / "config" / "match_ids.json"
 DEFAULT_CDP_URL: str = "http://127.0.0.1:9222"
 DEFAULT_STAGES: dict[str, dict[str, StageSpec]] = {
     "Premier League (England)": {
@@ -151,8 +150,16 @@ DEFAULT_STAGES: dict[str, dict[str, StageSpec]] = {
     },
 }
 DEFAULT_MONTHS: tuple[str, ...] = (
-    "202308", "202309", "202310", "202311", "202312",
-    "202401", "202402", "202403", "202404", "202405",
+    "202308",
+    "202309",
+    "202310",
+    "202311",
+    "202312",
+    "202401",
+    "202402",
+    "202403",
+    "202404",
+    "202405",
 )
 
 _FETCH_JS = (
@@ -164,17 +171,29 @@ _SEASON_4_4_RE = re.compile(r"^(\d{4})[/_-](\d{4})$")
 _SEASON_4_2_RE = re.compile(r"^(\d{4})[/_-](\d{2})$")
 _SEASON_2_2_RE = re.compile(r"^(\d{2})[/_-](\d{2})$")
 _SEASON_YEAR_RE = re.compile(r"^(\d{4})$")
-_FINISHED_STATUSES = frozenset(
-    {"FT", "F/T", "AET", "PEN", "AP", "FULLTIME", "ENDED"})
-_NOT_FINISHED_STATUSES = frozenset({
-    "POSTP.", "POSTP", "POSTPONED",
-    "CANC.", "CANC", "CANCELLED", "CANCELED",
-    "ABD.", "ABD", "ABANDONED",
-    "SUSP.", "SUSPENDED",
-    "AWARDED", "HT", "LIVE", "NS", "TBD",
-})
-_STATUS_AND_SCORE_KEYS = ("elapsed", "statusText",
-                          "status", "isResult", "ftScore", "score")
+_FINISHED_STATUSES = frozenset({"FT", "F/T", "AET", "PEN", "AP", "FULLTIME", "ENDED"})
+_NOT_FINISHED_STATUSES = frozenset(
+    {
+        "POSTP.",
+        "POSTP",
+        "POSTPONED",
+        "CANC.",
+        "CANC",
+        "CANCELLED",
+        "CANCELED",
+        "ABD.",
+        "ABD",
+        "ABANDONED",
+        "SUSP.",
+        "SUSPENDED",
+        "AWARDED",
+        "HT",
+        "LIVE",
+        "NS",
+        "TBD",
+    }
+)
+_STATUS_AND_SCORE_KEYS = ("elapsed", "statusText", "status", "isResult", "ftScore", "score")
 
 
 def _to_int_ids(values: Sequence[Any]) -> list[int]:
@@ -219,8 +238,7 @@ def is_match_finished(
     """Return True only when a WhoScored fixture payload represents a completed match."""
     start_dt = _parse_start_utc(match)
     if now_utc is not None and start_dt is not None:
-        cutoff = now_utc.replace(
-            tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
+        cutoff = now_utc.replace(tzinfo=UTC) if now_utc.tzinfo is None else now_utc.astimezone(UTC)
         if start_dt > cutoff:
             return False
 
@@ -241,8 +259,7 @@ def is_match_finished(
     if isinstance(raw_is_result, bool):
         return raw_is_result
 
-    has_score_key = any(k in match for k in (
-        "ftScore", "score", "homeScore", "awayScore"))
+    has_score_key = any(k in match for k in ("ftScore", "score", "homeScore", "awayScore"))
     if has_score_key:
         for key in ("ftScore", "score"):
             raw_score = match.get(key)
@@ -271,8 +288,7 @@ def format_match_ids_json(data: Mapping[str, Mapping[str, Sequence[int]]]) -> st
             f"[{', '.join(str(mid) for mid in _to_int_ids(ids))}]"
             for season, ids in seasons.items()
         ]
-        league_blocks.append(
-            f"  {lkey}: {{\n" + ",\n".join(season_lines) + "\n  }")
+        league_blocks.append(f"  {lkey}: {{\n" + ",\n".join(season_lines) + "\n  }")
     return "{\n" + ",\n".join(league_blocks) + "\n}\n" if league_blocks else "{}\n"
 
 
@@ -280,8 +296,7 @@ def load_match_ids(path: Path | str = MATCH_IDS_PATH) -> dict[str, dict[str, lis
     """Load nested ``league -> season -> [match_ids]`` from a UTF-8 JSON file."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise TypeError(
-            f"Expected JSON object in '{path}', got {type(data).__name__}.")
+        raise TypeError(f"Expected JSON object in '{path}', got {type(data).__name__}.")
     result: dict[str, dict[str, list[int]]] = {}
     for league, seasons in data.items():
         if not isinstance(seasons, dict):
@@ -289,8 +304,7 @@ def load_match_ids(path: Path | str = MATCH_IDS_PATH) -> dict[str, dict[str, lis
                 f"Expected season mapping for '{league}' in '{path}', "
                 f"got {type(seasons).__name__}.",
             )
-        result[str(league)] = {str(s): _to_int_ids(ids)
-                               for s, ids in seasons.items()}
+        result[str(league)] = {str(s): _to_int_ids(ids) for s, ids in seasons.items()}
     return result
 
 
@@ -318,10 +332,7 @@ def flatten_by_competition(
 def flatten_match_ids(data: Mapping[str, Mapping[str, Sequence[int]]]) -> list[int]:
     """Flatten nested ``league -> season -> [ids]`` into a single list of match IDs."""
     return [
-        mid
-        for seasons in data.values()
-        for ids in seasons.values()
-        for mid in _to_int_ids(ids)
+        mid for seasons in data.values() for ids in seasons.values() for mid in _to_int_ids(ids)
     ]
 
 
@@ -354,11 +365,7 @@ def select_match_ids(
 
     season_filter = {s.strip().lower() for s in seasons if s.strip()} if seasons else None
     if season_filter:
-        available_seasons = {
-            s
-            for lg in selected_leagues
-            for s in source[lg]
-        }
+        available_seasons = {s for lg in selected_leagues for s in source[lg]}
         available_lower = {s.lower() for s in available_seasons}
         missing = sorted(s for s in season_filter if s not in available_lower)
         if missing:
@@ -405,8 +412,7 @@ def merge_match_ids(
             seen.update(new_ids)
             added[l_name][s_name] = len(new_ids)
             if new_ids:
-                merged.setdefault(l_name, {}).setdefault(
-                    s_name, []).extend(new_ids)
+                merged.setdefault(l_name, {}).setdefault(s_name, []).extend(new_ids)
     return merged, added
 
 
@@ -429,8 +435,7 @@ def expand_month_range(spec: str) -> list[str]:
 
     parts = cleaned.split("..")
     if len(parts) != 2:
-        raise ValueError(
-            f"Invalid month range '{spec}'. Expected YYYYMM..YYYYMM.")
+        raise ValueError(f"Invalid month range '{spec}'. Expected YYYYMM..YYYYMM.")
     year, month = _parse_yyyymm(parts[0].strip())
     end_year, end_month = _parse_yyyymm(parts[1].strip())
     if (year, month) > (end_year, end_month):
@@ -454,8 +459,7 @@ def months_for_season(
     if m := _SEASON_4_4_RE.match(cleaned):
         months = expand_month_range(f"{m.group(1)}01..{m.group(2)}12")
     elif m := _SEASON_4_2_RE.match(cleaned):
-        months = expand_month_range(
-            f"{m.group(1)}01..{int(m.group(1)) + 1:04d}12")
+        months = expand_month_range(f"{m.group(1)}01..{int(m.group(1)) + 1:04d}12")
     elif m := _SEASON_2_2_RE.match(cleaned):
         months = expand_month_range(f"20{m.group(1)}01..20{m.group(2)}12")
     elif m := _SEASON_YEAR_RE.match(cleaned):
@@ -477,15 +481,13 @@ def normalize_stage_ids(raw: StageSpec) -> list[int]:
     elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
         values = raw
     else:
-        raise TypeError(
-            f"Invalid stage spec {raw!r}; expected int, sequence, or mapping.")
+        raise TypeError(f"Invalid stage spec {raw!r}; expected int, sequence, or mapping.")
 
     seen: set[int] = set()
     out: list[int] = []
     for item in values:
         if not _is_non_bool_int(item) or item < 1:
-            raise ValueError(
-                f"Each stage ID must be a positive integer, got {item!r}.")
+            raise ValueError(f"Each stage ID must be a positive integer, got {item!r}.")
         sid = int(item)
         if sid not in seen:
             seen.add(sid)
@@ -499,8 +501,7 @@ def parse_stage_spec(spec: str) -> tuple[str, str, list[int]]:
     """Parse ``"League:Season:id1[,id2,...]"`` into ``(league, season, stage_ids)``."""
     parts = spec.rsplit(":", 2)
     if len(parts) != 3:
-        raise ValueError(
-            f"Invalid stage spec '{spec}'. Expected 'League:Season:stageId[,...]'.")
+        raise ValueError(f"Invalid stage spec '{spec}'. Expected 'League:Season:stageId[,...]'.")
     league, season, stage_raw = (p.strip() for p in parts)
     if not league or not season:
         raise ValueError(f"League and season cannot be empty in '{spec}'.")
@@ -525,8 +526,7 @@ def extract_stage_match_ids(
     tournaments = payload.get("tournaments")
     if not isinstance(tournaments, list):
         return []
-    cutoff = now_utc if now_utc is not None else (
-        datetime.now(UTC) if only_finished else None)
+    cutoff = now_utc if now_utc is not None else (datetime.now(UTC) if only_finished else None)
     ids: set[int] = set()
     for tournament in tournaments:
         if not isinstance(tournament, Mapping) or tournament.get("stageId") != stage_id:
@@ -655,8 +655,7 @@ def scrape_match_ids_with_totals(
     """Fetch selected and total WhoScored match IDs in a single CDP pass."""
     from playwright.sync_api import sync_playwright
 
-    cutoff = now_utc if now_utc is not None else (
-        datetime.now(UTC) if only_finished else None)
+    cutoff = now_utc if now_utc is not None else (datetime.now(UTC) if only_finished else None)
     selected_results: dict[str, dict[str, list[int]]] = {}
     all_results: dict[str, dict[str, list[int]]] = {}
     with sync_playwright() as playwright:
@@ -675,13 +674,11 @@ def scrape_match_ids_with_totals(
             all_results[league] = {}
             for season, raw_stage in seasons.items():
                 stage_ids = normalize_stage_ids(raw_stage)
-                stage_months = months[(league, season)] if isinstance(
-                    months, Mapping) else months
+                stage_months = months[(league, season)] if isinstance(months, Mapping) else months
                 sel_ids: set[int] = set()
                 all_ids: set[int] = set()
                 for stage_id in stage_ids:
-                    print(
-                        f"\n=== {league} | {season} (stageId={stage_id}) ===")
+                    print(f"\n=== {league} | {season} (stageId={stage_id}) ===")
                     for month in stage_months:
                         url = (
                             f"https://www.whoscored.com/tournaments/{stage_id}/data/"
@@ -712,8 +709,7 @@ def scrape_match_ids_with_totals(
                                     f"  [{month}] +{len(sel_ids) - before} (total: {len(sel_ids)})",
                                 )
                             else:
-                                print(
-                                    f"  [{month}] Unexpected response: {type(data).__name__}")
+                                print(f"  [{month}] Unexpected response: {type(data).__name__}")
                         except Exception as exc:  # noqa: BLE001
                             print(f"  [{month}] {exc}")
                         if month_delay > 0:
@@ -750,21 +746,16 @@ def scrape_match_ids(
 
 def _parse_cli_args() -> argparse.Namespace:
     """Parse CLI arguments for fetching and merging WhoScored match IDs."""
-    cli = argparse.ArgumentParser(
-        description="Scrape WhoScored match IDs into match_ids.json.")
+    cli = argparse.ArgumentParser(description="Scrape WhoScored match IDs into match_ids.json.")
     cli.add_argument(
         "--stage",
         action="append",
         help="League:Season:stageId[,stageId2,...] (repeatable).",
     )
-    cli.add_argument("--months", nargs="+",
-                     help="YYYYMM or YYYYMM..YYYYMM (overrides auto).")
-    cli.add_argument("--cdp-url", default=DEFAULT_CDP_URL,
-                     help="Chromium CDP endpoint URL.")
-    cli.add_argument("--output", type=Path,
-                     default=MATCH_IDS_PATH, help="Target JSON path.")
-    cli.add_argument("--dry-run", action="store_true",
-                     help="Print changes without saving.")
+    cli.add_argument("--months", nargs="+", help="YYYYMM or YYYYMM..YYYYMM (overrides auto).")
+    cli.add_argument("--cdp-url", default=DEFAULT_CDP_URL, help="Chromium CDP endpoint URL.")
+    cli.add_argument("--output", type=Path, default=MATCH_IDS_PATH, help="Target JSON path.")
+    cli.add_argument("--dry-run", action="store_true", help="Print changes without saving.")
     cli.add_argument(
         "--check",
         action="store_true",
@@ -775,10 +766,8 @@ def _parse_cli_args() -> argparse.Namespace:
         action="store_true",
         help="Include scheduled, postponed, and live matches (default: finished only).",
     )
-    cli.add_argument("--month-delay", type=float, default=0.6,
-                     help="Delay between months (s).")
-    cli.add_argument("--league-delay", type=float, default=1.5,
-                     help="Delay between leagues (s).")
+    cli.add_argument("--month-delay", type=float, default=0.6, help="Delay between months (s).")
+    cli.add_argument("--league-delay", type=float, default=1.5, help="Delay between leagues (s).")
     return cli.parse_args()
 
 
@@ -793,10 +782,8 @@ def main() -> None:
         stages: dict[str, dict[str, list[int]]] = {}
         for spec in args.stage:
             league, season, stage_ids = parse_stage_spec(spec)
-            existing_sids = stages.setdefault(
-                league, {}).setdefault(season, [])
-            existing_sids.extend(
-                sid for sid in stage_ids if sid not in existing_sids)
+            existing_sids = stages.setdefault(league, {}).setdefault(season, [])
+            existing_sids.extend(sid for sid in stage_ids if sid not in existing_sids)
     else:
         stages = {
             league: {s: normalize_stage_ids(raw) for s, raw in seasons.items()}
@@ -805,11 +792,9 @@ def main() -> None:
 
     if args.months:
         shared_months = list(
-            dict.fromkeys(
-                m for spec in args.months for m in expand_month_range(spec)),
+            dict.fromkeys(m for spec in args.months for m in expand_month_range(spec)),
         )
-        months_arg: list[str] | dict[tuple[str, str],
-                                     list[str]] = shared_months
+        months_arg: list[str] | dict[tuple[str, str], list[str]] = shared_months
     else:
         months_arg = {
             (league, season): months_for_season(season, max_month=max_month)
@@ -831,8 +816,7 @@ def main() -> None:
     print("\n" + format_comparison_report(comparison))
 
     merged, added = merge_match_ids(existing, incoming)
-    total = sum(len(ids) for seasons in merged.values()
-                for ids in seasons.values())
+    total = sum(len(ids) for seasons in merged.values() for ids in seasons.values())
     new_total = sum(n for seasons in added.values() for n in seasons.values())
 
     if args.dry_run or args.check:

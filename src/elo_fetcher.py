@@ -318,11 +318,7 @@ def _strip_club_affixes(text: str) -> str:
     """Normalize a club name after removing common club prefixes/suffixes."""
     ascii_text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii")
     tokens = re.findall(r"[a-z0-9]+", ascii_text.lower())
-    cleaned = [
-        "united" if tok == "utd" else tok
-        for tok in tokens
-        if tok not in _CLUB_AFFIXES
-    ]
+    cleaned = ["united" if tok == "utd" else tok for tok in tokens if tok not in _CLUB_AFFIXES]
     return "".join(cleaned) if cleaned else "".join(tokens)
 
 
@@ -441,7 +437,7 @@ def _http_get_text(
         try:
             response = session.get(url, headers=REQUEST_HEADERS, timeout=20)
             if response.status_code in {429, 500, 502, 503, 504}:
-                time.sleep(delay_seconds * (2 ** attempt) + 0.5)
+                time.sleep(delay_seconds * (2**attempt) + 0.5)
                 continue
             response.raise_for_status()
             if delay_seconds > 0:
@@ -449,7 +445,7 @@ def _http_get_text(
             return response.text
         except requests.RequestException as exc:
             last_exc = exc
-            time.sleep(delay_seconds * (2 ** attempt) + 0.25)
+            time.sleep(delay_seconds * (2**attempt) + 0.25)
     raise RuntimeError(f"Failed to fetch '{url}': {last_exc}")
 
 
@@ -663,8 +659,7 @@ def build_match_elo_table(
             },
         )
         team_matches = {
-            pair: match_club_in_directory(pair[1], pair[0], directory_df)
-            for pair in team_pairs
+            pair: match_club_in_directory(pair[1], pair[0], directory_df) for pair in team_pairs
         }
 
         unique_slugs = sorted({val[1] for val in team_matches.values() if val[1] is not None})
@@ -711,9 +706,7 @@ def build_match_elo_table(
         has_both = h_elo is not None and a_elo is not None
         elo_diff = round(h_elo - a_elo, 2) if has_both else None
         golo_diff = (
-            round(h_golo - a_golo, 4)
-            if (h_golo is not None and a_golo is not None)
-            else None
+            round(h_golo - a_golo, 4) if (h_golo is not None and a_golo is not None) else None
         )
         exp_home = round(expected_home_win_prob(h_elo, a_elo), 4) if has_both else None
 

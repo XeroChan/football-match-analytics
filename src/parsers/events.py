@@ -117,7 +117,9 @@ def enrich_with_pass_receivers(df: pd.DataFrame) -> pd.DataFrame:
 
     for suffix in ("id", "name", "is_first_eleven"):
         df[f"receiver_{suffix}"] = np.where(
-            valid_pass_receiver, df[f"next_player_{suffix}"], None,
+            valid_pass_receiver,
+            df[f"next_player_{suffix}"],
+            None,
         )
 
     cast_int_columns(df, INT_EVENT_COLUMNS)
@@ -143,17 +145,14 @@ def parse_events(
 
     match_id = match_data.get("matchId")
     player_name_dict = {
-        str(k): str(v)
-        for k, v in (match_data.get("playerIdNameDictionary") or {}).items()
+        str(k): str(v) for k, v in (match_data.get("playerIdNameDictionary") or {}).items()
     }
     event_type_names = event_type_id_to_name(match_data)
 
     team_map: dict[Any, dict[str, Any]] = {}
     incidents_by_id: dict[Any, list[dict[str, Any]]] = {}
     orphan_incidents: list[dict[str, Any]] = []
-    event_ids = {
-        ev.get("id") for ev in events if isinstance(ev, dict) and ev.get("id") is not None
-    }
+    event_ids = {ev.get("id") for ev in events if isinstance(ev, dict) and ev.get("id") is not None}
 
     for info, base in iter_teams(match_data):
         if base["team_id"] is not None:
@@ -244,7 +243,9 @@ def parse_events(
             "card_type_value": card.get("value"),
             "related_player_id": related_player_id,
             "related_player_name": resolve_player_name(
-                related_player_id, player_meta_map, player_name_dict,
+                related_player_id,
+                player_meta_map,
+                player_name_dict,
             ),
             "event_field": ev.get("field"),
             "event_text": ev.get("text"),

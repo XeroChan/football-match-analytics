@@ -59,7 +59,8 @@ def parse_players(match_data: dict[str, Any]) -> pd.DataFrame:
             )
 
     return cast_int_columns(
-        pd.DataFrame(rows), ("subbed_in_period_value", "subbed_out_period_value"),
+        pd.DataFrame(rows),
+        ("subbed_in_period_value", "subbed_out_period_value"),
     )
 
 
@@ -85,7 +86,10 @@ def parse_formations(
             sub_off_pid = to_int(formation.get("subOffPlayerId"))
 
             total_entries = max(
-                len(positions), len(player_ids), len(jersey_numbers), len(slots),
+                len(positions),
+                len(player_ids),
+                len(jersey_numbers),
+                len(slots),
             )
             for slot_idx in range(total_entries):
                 pos_dict = as_dict(_at(positions, slot_idx))

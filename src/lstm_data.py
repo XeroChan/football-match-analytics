@@ -656,11 +656,7 @@ def _build_sequences_core(
     feature_matrix = sorted_panel[list(feature_names)].to_numpy(dtype=np.float32)
     targets = sorted_panel["goal_next_m"].to_numpy(dtype=np.float32)
     aux_cols = list(aux_target_names) if aux_target_names else []
-    aux_matrix = (
-        sorted_panel[aux_cols].to_numpy(dtype=np.float32)
-        if aux_cols
-        else None
-    )
+    aux_matrix = sorted_panel[aux_cols].to_numpy(dtype=np.float32) if aux_cols else None
     minutes = sorted_panel["t"].to_numpy(dtype=np.int32)
     valid = sorted_panel["has_full_horizon"].to_numpy(dtype=bool)
 
@@ -689,11 +685,7 @@ def _build_sequences_core(
     if not all_x:
         empty_x = np.empty((0, sequence_length, len(feature_names)), dtype=np.float32)
         empty_y = np.empty((0,), dtype=np.float32)
-        empty_aux = (
-            np.empty((0, len(aux_cols)), dtype=np.float32)
-            if aux_cols
-            else None
-        )
+        empty_aux = np.empty((0, len(aux_cols)), dtype=np.float32) if aux_cols else None
         empty_meta = sorted_panel.iloc[0:0].rename(columns={"t": "minute"})[list(META_COLUMNS)]
         return empty_x, empty_y, empty_aux, empty_meta
 

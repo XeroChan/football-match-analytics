@@ -56,15 +56,17 @@ def _make_metadata(
     away_id: int = 200,
 ) -> pd.DataFrame:
     """Creates a minimal single-match metadata DataFrame."""
-    return pd.DataFrame([
-        {
-            "match_id": match_id,
-            "home_team_id": home_id,
-            "away_team_id": away_id,
-            "home_team_name": f"Home_{match_id}",
-            "away_team_name": f"Away_{match_id}",
-        },
-    ])
+    return pd.DataFrame(
+        [
+            {
+                "match_id": match_id,
+                "home_team_id": home_id,
+                "away_team_id": away_id,
+                "home_team_name": f"Home_{match_id}",
+                "away_team_name": f"Away_{match_id}",
+            },
+        ]
+    )
 
 
 def _make_event(**overrides: object) -> dict[str, object]:
@@ -97,13 +99,15 @@ def _make_event(**overrides: object) -> dict[str, object]:
 
 def _empty_team_stats() -> pd.DataFrame:
     """Returns an empty ``team_stats`` DataFrame with expected column types."""
-    return pd.DataFrame({
-        "match_id": pd.Series(dtype="int64"),
-        "team_id": pd.Series(dtype="int64"),
-        "stat_name": pd.Series(dtype="str"),
-        "minute": pd.Series(dtype="int64"),
-        "value": pd.Series(dtype="float64"),
-    })
+    return pd.DataFrame(
+        {
+            "match_id": pd.Series(dtype="int64"),
+            "team_id": pd.Series(dtype="int64"),
+            "stat_name": pd.Series(dtype="str"),
+            "minute": pd.Series(dtype="int64"),
+            "value": pd.Series(dtype="float64"),
+        }
+    )
 
 
 def test_own_goal_credited_to_opponent() -> None:
@@ -111,20 +115,25 @@ def test_own_goal_credited_to_opponent() -> None:
     Verifies that an own goal by Home (team 100) at minute 20 counts as a future
     goal for Away (team 200) in minutes 10..19 and updates ``score_diff`` from minute 20+.
     """
-    events_df = pd.DataFrame([
-        _make_event(expanded_minute=0, team_id=100),
-        _make_event(
-            expanded_minute=20,
-            team_id=100,
-            event_type="Goal",
-            is_shot=False,
-            is_goal=True,
-            is_own_goal=True,
-        ),
-        _make_event(expanded_minute=30, team_id=200),
-    ])
+    events_df = pd.DataFrame(
+        [
+            _make_event(expanded_minute=0, team_id=100),
+            _make_event(
+                expanded_minute=20,
+                team_id=100,
+                event_type="Goal",
+                is_shot=False,
+                is_goal=True,
+                is_own_goal=True,
+            ),
+            _make_event(expanded_minute=30, team_id=200),
+        ]
+    )
     panel = build_minute_panel_from_frames(
-        events_df, _empty_team_stats(), _make_metadata(), horizon_minutes=10,
+        events_df,
+        _empty_team_stats(),
+        _make_metadata(),
+        horizon_minutes=10,
     )
 
     home = panel[panel["team_id"] == 100].set_index("t")
@@ -172,7 +181,10 @@ def test_label_strictly_future_and_causal() -> None:
     ]
 
     panel_a = build_minute_panel_from_frames(
-        pd.DataFrame(events_base), _empty_team_stats(), _make_metadata(), horizon_minutes=5,
+        pd.DataFrame(events_base),
+        _empty_team_stats(),
+        _make_metadata(),
+        horizon_minutes=5,
     )
     panel_b = build_minute_panel_from_frames(
         pd.DataFrame(events_with_extra_future),
@@ -199,24 +211,29 @@ def test_halftime_boundary_isolation() -> None:
     Verifies that a goal early in Period 2 does not mark late Period 1 rows as positive,
     and that ``build_sequences`` never creates a window spanning across halftime.
     """
-    events_df = pd.DataFrame([
-        _make_event(period_value=1, expanded_minute=0, team_id=100),
-        _make_event(period_value=1, expanded_minute=45, team_id=200),
-        _make_event(period_value=2, expanded_minute=46, team_id=100),
-        _make_event(
-            period_value=2,
-            expanded_minute=48,
-            team_id=100,
-            event_type="Goal",
-            is_shot=True,
-            is_goal=True,
-            x=90.0,
-            y=50.0,
-        ),
-        _make_event(period_value=2, expanded_minute=65, team_id=200),
-    ])
+    events_df = pd.DataFrame(
+        [
+            _make_event(period_value=1, expanded_minute=0, team_id=100),
+            _make_event(period_value=1, expanded_minute=45, team_id=200),
+            _make_event(period_value=2, expanded_minute=46, team_id=100),
+            _make_event(
+                period_value=2,
+                expanded_minute=48,
+                team_id=100,
+                event_type="Goal",
+                is_shot=True,
+                is_goal=True,
+                x=90.0,
+                y=50.0,
+            ),
+            _make_event(period_value=2, expanded_minute=65, team_id=200),
+        ]
+    )
     panel = build_minute_panel_from_frames(
-        events_df, _empty_team_stats(), _make_metadata(), horizon_minutes=10,
+        events_df,
+        _empty_team_stats(),
+        _make_metadata(),
+        horizon_minutes=10,
     )
 
     home_p1 = panel[(panel["team_id"] == 100) & (panel["period_value"] == 1)].set_index("t")
@@ -243,24 +260,31 @@ def test_team_stats_summed_not_differenced() -> None:
     Verifies that decreasing per-minute ``possession`` and ``clearances`` rows in ``team_stats``
     are summed directly rather than differenced with ``LAG``.
     """
-    events_df = pd.DataFrame([
-        _make_event(expanded_minute=0, team_id=100),
-        _make_event(expanded_minute=5, team_id=200),
-    ])
-    team_stats_df = pd.DataFrame([
-        # Home possession decreases (10 -> 5 -> 2): sum must equal 17.
-        {"match_id": 1, "team_id": 100, "stat_name": "possession", "minute": 0, "value": 10.0},
-        {"match_id": 1, "team_id": 100, "stat_name": "possession", "minute": 1, "value": 5.0},
-        {"match_id": 1, "team_id": 100, "stat_name": "possession", "minute": 2, "value": 2.0},
-        # Away possession at minute 0 is 3: total = 17 + 3 = 20 -> Home share = 17/20 = 0.85.
-        {"match_id": 1, "team_id": 200, "stat_name": "possession", "minute": 0, "value": 3.0},
-        # Clearances: Away 4 (2 + 2), Home 1 -> diff at t=3 is (4 - 1) / 4 = 0.75.
-        {"match_id": 1, "team_id": 200, "stat_name": "clearances", "minute": 1, "value": 2.0},
-        {"match_id": 1, "team_id": 200, "stat_name": "clearances", "minute": 3, "value": 2.0},
-        {"match_id": 1, "team_id": 100, "stat_name": "clearances", "minute": 2, "value": 1.0},
-    ])
+    events_df = pd.DataFrame(
+        [
+            _make_event(expanded_minute=0, team_id=100),
+            _make_event(expanded_minute=5, team_id=200),
+        ]
+    )
+    team_stats_df = pd.DataFrame(
+        [
+            # Home possession decreases (10 -> 5 -> 2): sum must equal 17.
+            {"match_id": 1, "team_id": 100, "stat_name": "possession", "minute": 0, "value": 10.0},
+            {"match_id": 1, "team_id": 100, "stat_name": "possession", "minute": 1, "value": 5.0},
+            {"match_id": 1, "team_id": 100, "stat_name": "possession", "minute": 2, "value": 2.0},
+            # Away possession at minute 0 is 3: total = 17 + 3 = 20 -> Home share = 17/20 = 0.85.
+            {"match_id": 1, "team_id": 200, "stat_name": "possession", "minute": 0, "value": 3.0},
+            # Clearances: Away 4 (2 + 2), Home 1 -> diff at t=3 is (4 - 1) / 4 = 0.75.
+            {"match_id": 1, "team_id": 200, "stat_name": "clearances", "minute": 1, "value": 2.0},
+            {"match_id": 1, "team_id": 200, "stat_name": "clearances", "minute": 3, "value": 2.0},
+            {"match_id": 1, "team_id": 100, "stat_name": "clearances", "minute": 2, "value": 1.0},
+        ]
+    )
     panel = build_minute_panel_from_frames(
-        events_df, team_stats_df, _make_metadata(), horizon_minutes=2,
+        events_df,
+        team_stats_df,
+        _make_metadata(),
+        horizon_minutes=2,
     )
     home = panel[panel["team_id"] == 100].set_index("t")
 
@@ -280,20 +304,26 @@ def test_split_by_match_and_train_only_scaling() -> None:
         meta_rows.append(_make_metadata(mid, home_id, away_id).iloc[0].to_dict())
         # Give match 6 extreme coordinates so val/test outliers cannot shift train scaler stats.
         x_val = 95.0 if mid == 6 else 55.0
-        events_rows.extend([
-            _make_event(match_id=mid, period_value=1, team_id=home_id, expanded_minute=0, x=x_val),
-            _make_event(match_id=mid, period_value=1, team_id=away_id, expanded_minute=25, x=50.0),
-            _make_event(
-                match_id=mid,
-                period_value=1,
-                team_id=home_id,
-                expanded_minute=18,
-                event_type="Goal",
-                is_shot=True,
-                is_goal=True,
-                x=90.0,
-            ),
-        ])
+        events_rows.extend(
+            [
+                _make_event(
+                    match_id=mid, period_value=1, team_id=home_id, expanded_minute=0, x=x_val
+                ),
+                _make_event(
+                    match_id=mid, period_value=1, team_id=away_id, expanded_minute=25, x=50.0
+                ),
+                _make_event(
+                    match_id=mid,
+                    period_value=1,
+                    team_id=home_id,
+                    expanded_minute=18,
+                    event_type="Goal",
+                    is_shot=True,
+                    is_goal=True,
+                    x=90.0,
+                ),
+            ]
+        )
 
     panel = build_minute_panel_from_frames(
         pd.DataFrame(events_rows),
@@ -336,20 +366,22 @@ def test_save_and_load_dataset_bundle_roundtrip(tmp_path: Path) -> None:
     for mid in range(1, 7):
         home_id, away_id = mid * 10 + 1, mid * 10 + 2
         meta_rows.append(_make_metadata(mid, home_id, away_id).iloc[0].to_dict())
-        events_rows.extend([
-            _make_event(match_id=mid, period_value=1, team_id=home_id, expanded_minute=0),
-            _make_event(match_id=mid, period_value=1, team_id=away_id, expanded_minute=20),
-            _make_event(
-                match_id=mid,
-                period_value=1,
-                team_id=home_id,
-                expanded_minute=14,
-                event_type="Goal",
-                is_shot=True,
-                is_goal=True,
-                x=90.0,
-            ),
-        ])
+        events_rows.extend(
+            [
+                _make_event(match_id=mid, period_value=1, team_id=home_id, expanded_minute=0),
+                _make_event(match_id=mid, period_value=1, team_id=away_id, expanded_minute=20),
+                _make_event(
+                    match_id=mid,
+                    period_value=1,
+                    team_id=home_id,
+                    expanded_minute=14,
+                    event_type="Goal",
+                    is_shot=True,
+                    is_goal=True,
+                    x=90.0,
+                ),
+            ]
+        )
 
     panel = build_minute_panel_from_frames(
         pd.DataFrame(events_rows),
@@ -392,34 +424,36 @@ def test_auxiliary_targets_causal_and_roundtrip(tmp_path: Path) -> None:
     for mid in range(1, 7):
         home_id, away_id = mid * 10 + 1, mid * 10 + 2
         meta_rows.append(_make_metadata(mid, home_id, away_id).iloc[0].to_dict())
-        events_rows.extend([
-            _make_event(match_id=mid, period_value=1, team_id=home_id, expanded_minute=0),
-            # Penalty / big box shot at minute 16 -> high xG (>= 0.15) & shot in box for (11..15).
-            _make_event(
-                match_id=mid,
-                period_value=1,
-                team_id=home_id,
-                expanded_minute=16,
-                is_shot=True,
-                is_penalty=True,
-                x=88.0,
-                y=50.0,
-            ),
-            _make_event(match_id=mid, period_value=1, team_id=away_id, expanded_minute=25),
-            # Early Period 2 box shot at min 47 must NOT leak into Period 1.
-            _make_event(match_id=mid, period_value=2, team_id=home_id, expanded_minute=46),
-            _make_event(
-                match_id=mid,
-                period_value=2,
-                team_id=home_id,
-                expanded_minute=47,
-                is_shot=True,
-                is_big_chance=True,
-                x=90.0,
-                y=50.0,
-            ),
-            _make_event(match_id=mid, period_value=2, team_id=away_id, expanded_minute=60),
-        ])
+        events_rows.extend(
+            [
+                _make_event(match_id=mid, period_value=1, team_id=home_id, expanded_minute=0),
+                # Penalty / big box shot at minute 16 -> high xG (>= 0.15) & shot in box for (11..15).
+                _make_event(
+                    match_id=mid,
+                    period_value=1,
+                    team_id=home_id,
+                    expanded_minute=16,
+                    is_shot=True,
+                    is_penalty=True,
+                    x=88.0,
+                    y=50.0,
+                ),
+                _make_event(match_id=mid, period_value=1, team_id=away_id, expanded_minute=25),
+                # Early Period 2 box shot at min 47 must NOT leak into Period 1.
+                _make_event(match_id=mid, period_value=2, team_id=home_id, expanded_minute=46),
+                _make_event(
+                    match_id=mid,
+                    period_value=2,
+                    team_id=home_id,
+                    expanded_minute=47,
+                    is_shot=True,
+                    is_big_chance=True,
+                    x=90.0,
+                    y=50.0,
+                ),
+                _make_event(match_id=mid, period_value=2, team_id=away_id, expanded_minute=60),
+            ]
+        )
 
     panel = build_minute_panel_from_frames(
         pd.DataFrame(events_rows),
@@ -442,8 +476,14 @@ def test_auxiliary_targets_causal_and_roundtrip(tmp_path: Path) -> None:
     assert y_aux.dtype == np.float32
 
     bundle = split_and_scale(
-        x, y, meta, val_ratio=0.17, test_ratio=0.17, seed=42,
-        y_aux=y_aux, aux_target_names=AUX_TARGET_NAMES,
+        x,
+        y,
+        meta,
+        val_ratio=0.17,
+        test_ratio=0.17,
+        seed=42,
+        y_aux=y_aux,
+        aux_target_names=AUX_TARGET_NAMES,
     )
     bundle.horizon_minutes = 5
     archive_path = save_dataset_bundle(bundle, tmp_path / "aux_bundle.npz")
@@ -461,12 +501,14 @@ def test_auxiliary_targets_causal_and_roundtrip(tmp_path: Path) -> None:
 
 def test_prematch_elo_features_and_neutral_imputation() -> None:
     """Elo features reflect home/away perspective and impute 0.0 safely when missing or NaN."""
-    events_df = pd.DataFrame([
-        _make_event(match_id=1, expanded_minute=0, team_id=100),
-        _make_event(match_id=1, expanded_minute=10, team_id=200),
-        _make_event(match_id=2, expanded_minute=0, team_id=300),
-        _make_event(match_id=2, expanded_minute=10, team_id=400),
-    ])
+    events_df = pd.DataFrame(
+        [
+            _make_event(match_id=1, expanded_minute=0, team_id=100),
+            _make_event(match_id=1, expanded_minute=10, team_id=200),
+            _make_event(match_id=2, expanded_minute=0, team_id=300),
+            _make_event(match_id=2, expanded_minute=10, team_id=400),
+        ]
+    )
     meta_df = pd.concat(
         [
             _make_metadata(match_id=1, home_id=100, away_id=200),
@@ -474,24 +516,26 @@ def test_prematch_elo_features_and_neutral_imputation() -> None:
         ],
         ignore_index=True,
     )
-    match_elo_df = pd.DataFrame([
-        {
-            "match_id": 1,
-            "home_elo": 1900.0,
-            "away_elo": 1700.0,
-            "home_golo": 1.2,
-            "away_golo": 0.4,
-            "has_both_elo": True,
-        },
-        {
-            "match_id": 2,
-            "home_elo": float("nan"),
-            "away_elo": 1500.0,
-            "home_golo": float("nan"),
-            "away_golo": 0.1,
-            "has_both_elo": False,
-        },
-    ])
+    match_elo_df = pd.DataFrame(
+        [
+            {
+                "match_id": 1,
+                "home_elo": 1900.0,
+                "away_elo": 1700.0,
+                "home_golo": 1.2,
+                "away_golo": 0.4,
+                "has_both_elo": True,
+            },
+            {
+                "match_id": 2,
+                "home_elo": float("nan"),
+                "away_elo": 1500.0,
+                "home_golo": float("nan"),
+                "away_golo": 0.1,
+                "has_both_elo": False,
+            },
+        ]
+    )
 
     panel = build_minute_panel_from_frames(
         events_df,
@@ -536,38 +580,40 @@ def test_prematch_elo_features_and_neutral_imputation() -> None:
 
 def test_rolling_5m_features_causal_and_half_isolated() -> None:
     """Rolling 5m sums cover [t-4..t] causally and reset cleanly across halftime."""
-    events_df = pd.DataFrame([
-        _make_event(period_value=1, expanded_minute=0, team_id=100, x=40.0, y=50.0),
-        _make_event(
-            period_value=1,
-            expanded_minute=10,
-            team_id=100,
-            x=90.0,
-            y=50.0,
-            is_touch=True,
-            is_shot=True,
-        ),
-        _make_event(
-            period_value=1,
-            expanded_minute=12,
-            team_id=100,
-            x=88.0,
-            y=48.0,
-            is_touch=True,
-            is_shot=True,
-        ),
-        _make_event(
-            period_value=1,
-            expanded_minute=45,
-            team_id=100,
-            x=91.0,
-            y=50.0,
-            is_touch=True,
-            is_shot=True,
-        ),
-        _make_event(period_value=2, expanded_minute=46, team_id=200, x=40.0, y=50.0),
-        _make_event(period_value=2, expanded_minute=50, team_id=100, x=40.0, y=50.0),
-    ])
+    events_df = pd.DataFrame(
+        [
+            _make_event(period_value=1, expanded_minute=0, team_id=100, x=40.0, y=50.0),
+            _make_event(
+                period_value=1,
+                expanded_minute=10,
+                team_id=100,
+                x=90.0,
+                y=50.0,
+                is_touch=True,
+                is_shot=True,
+            ),
+            _make_event(
+                period_value=1,
+                expanded_minute=12,
+                team_id=100,
+                x=88.0,
+                y=48.0,
+                is_touch=True,
+                is_shot=True,
+            ),
+            _make_event(
+                period_value=1,
+                expanded_minute=45,
+                team_id=100,
+                x=91.0,
+                y=50.0,
+                is_touch=True,
+                is_shot=True,
+            ),
+            _make_event(period_value=2, expanded_minute=46, team_id=200, x=40.0, y=50.0),
+            _make_event(period_value=2, expanded_minute=50, team_id=100, x=40.0, y=50.0),
+        ]
+    )
     panel = build_minute_panel_from_frames(
         events_df,
         _empty_team_stats(),

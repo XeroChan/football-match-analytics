@@ -73,9 +73,7 @@ def build_player_lookup(players_df: pd.DataFrame | None) -> dict[int, dict[str, 
     valid = players_df.dropna(subset=["player_id"]).drop_duplicates(subset=["player_id"]).copy()
     valid["player_id"] = valid["player_id"].astype(int)
     cols = [
-        c
-        for c in ("player_name", "shirt_no", "position", "is_first_eleven")
-        if c in valid.columns
+        c for c in ("player_name", "shirt_no", "position", "is_first_eleven") if c in valid.columns
     ]
     raw_lookup = valid.set_index("player_id")[cols].to_dict("index")
     return {int(str(k)): {str(ck): cv for ck, cv in v.items()} for k, v in raw_lookup.items()}

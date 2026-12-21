@@ -109,8 +109,7 @@ class WhoScoredScraper:
                     "Page.addScriptToEvaluateOnNewDocument",
                     {
                         "source": (
-                            "Object.defineProperty(navigator, 'webdriver', "
-                            "{get: () => undefined})"
+                            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
                         ),
                     },
                 )
@@ -313,7 +312,8 @@ class WhoScoredScraper:
                 result = self._driver.execute_script(js_query, saved_keys)
                 saved_args = result.get("savedArgs") if isinstance(result, dict) else None
                 if isinstance(saved_args, dict) and isinstance(
-                    saved_args.get("matchCentreData"), dict,
+                    saved_args.get("matchCentreData"),
+                    dict,
                 ):
                     match_data: dict[str, Any] = saved_args["matchCentreData"]
                     self._report_unsaved_page_args(result.get("pageArgs"))
@@ -359,8 +359,7 @@ class WhoScoredScraper:
         # Method 2 (Fallback): Parse HTML source with balanced-brace JSON extraction
         if not match_data:
             logger.info(
-                "JS global not populated within timeout; "
-                "trying HTML balanced-brace fallback...",
+                "JS global not populated within timeout; trying HTML balanced-brace fallback...",
             )
             try:
                 html_source = self._driver.page_source

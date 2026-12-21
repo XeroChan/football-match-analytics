@@ -67,9 +67,7 @@ class MatchDataExporter:
         match_id_str = str(match_id)
         pattern = re.compile(rf"^match_{re.escape(match_id_str)}(?:_.*)?_raw\.json$")
         matches = sorted(
-            p
-            for p in self.raw_dir.glob(f"match_{match_id_str}*_raw.json")
-            if pattern.match(p.name)
+            p for p in self.raw_dir.glob(f"match_{match_id_str}*_raw.json") if pattern.match(p.name)
         )
         return matches[0] if matches else None
 
@@ -147,7 +145,9 @@ class MatchDataExporter:
             saved_raw_path = Path(raw_json_path)
         else:
             saved_raw_path = self.save_raw_json(
-                match_data, prefix=prefix, overwrite=overwrite_raw_json,
+                match_data,
+                prefix=prefix,
+                overwrite=overwrite_raw_json,
             )
 
         return ExportedFiles(

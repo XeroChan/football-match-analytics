@@ -94,8 +94,7 @@ def format_leagues_table(
         sep = "-" * max(len(header), league_w + total_w + 45)
         lines = [header, sep]
         lines.extend(
-            f"{name:<{league_w}} | {tot:>{total_w},} | {seasons}"
-            for name, _, tot, seasons in rows
+            f"{name:<{league_w}} | {tot:>{total_w},} | {seasons}" for name, _, tot, seasons in rows
         )
         lines.append(sep)
         lines.append(f"{f'TOTAL ({len(rows)} leagues)':<{league_w}} | {total_all:>{total_w},} |")
@@ -177,9 +176,7 @@ def run_pipeline(
 
     json_paths: list[Path] = [Path(p) for p in (from_json_files or [])]
     normalized_ids: list[int] = (
-        [match_ids]
-        if isinstance(match_ids, int)
-        else [int(mid) for mid in (match_ids or [])]
+        [match_ids] if isinstance(match_ids, int) else [int(mid) for mid in (match_ids or [])]
     )
     ids_to_scrape: list[int] = []
     skipped_existing = 0
@@ -219,7 +216,9 @@ def run_pipeline(
                     raw_data = scraper.scrape_match(match_id)
                     dataset = parse_match(raw_data)
                     exported = exporter.export_all(
-                        raw_data, dataset, overwrite_raw_json=force_scrape,
+                        raw_data,
+                        dataset,
+                        overwrite_raw_json=force_scrape,
                     )
                     print_summary(dataset, exported)
                     results.append((dataset, exported))

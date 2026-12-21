@@ -10,9 +10,9 @@ import pandas as pd
 import pytest
 
 from src.exporter import MatchDataExporter
-from src.main import _find_exported_match_ids, format_leagues_table, run_pipeline
+from src.main import _find_exported_match_ids, format_leagues_table, parse_cli_args, run_pipeline
 from src.parser import parse_match
-from src.scraper import WhoScoredScraper
+from src.scraper import WhoScoredScraper, WhoScoredScraperError
 from tests.conftest import RAW_DIR, RAW_FILES
 
 
@@ -124,8 +124,9 @@ def test_exporter_has_exported_csv_and_skip_existing(
     scraped_ids: list[int] = []
 
     class RecordingScraper:
-        def __init__(self, headless: bool = False) -> None:
+        def __init__(self, headless: bool = False, cdp_url: str | None = None) -> None:
             self.headless = headless
+            self.cdp_url = cdp_url
 
         def __enter__(self) -> Self:
             return self
@@ -240,8 +241,9 @@ def test_main_run_pipeline_scrapes_only_uncached_sublist(
     enter_calls = 0
 
     class RecordingScraper:
-        def __init__(self, headless: bool = False) -> None:
+        def __init__(self, headless: bool = False, cdp_url: str | None = None) -> None:
             self.headless = headless
+            self.cdp_url = cdp_url
 
         def __enter__(self) -> Self:
             nonlocal enter_calls
@@ -293,8 +295,9 @@ def test_main_run_pipeline_respects_delay_seconds(
     sleep_calls: list[float] = []
 
     class RecordingScraper:
-        def __init__(self, headless: bool = False) -> None:
+        def __init__(self, headless: bool = False, cdp_url: str | None = None) -> None:
             self.headless = headless
+            self.cdp_url = cdp_url
 
         def __enter__(self) -> Self:
             return self
@@ -407,3 +410,176 @@ def test_exporter_combined_catalog_and_tables(tmp_path: Path) -> None:
     expected_events = sum(len(ds.events_df) for ds in datasets)
     assert len(combined_ds.events_df) == expected_events
     assert len(combined_ds.metadata_df) == 2
+
+
+def test_scraper_select_cdp_page_priority() -> None:
+    """Checks CDP tab selection prefers WhoScored, then first tab, then new_page()."""
+
+    class FakePage:
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+    class FakeContext:
+        def __init__(self, pages: list[FakePage]) -> None:
+            self.pages = pages
+            self.created: FakePage | None = None
+
+        def new_page(self) -> FakePage:
+            self.created = FakePage("about:blank")
+            return self.created
+
+    class FakeBrowser:
+        def __init__(self, contexts: list[FakeContext]) -> None:
+            self.contexts = contexts
+
+    other_page = FakePage("https://example.com/")
+    ws_page = FakePage("https://www.whoscored.com/matches/123/live/")
+    assert (
+        WhoScoredScraper._select_cdp_page(
+            FakeBrowser([FakeContext([other_page, ws_page])]),
+        )
+        is ws_page
+    )
+    assert (
+        WhoScoredScraper._select_cdp_page(
+            FakeBrowser([FakeContext([other_page])]),
+        )
+        is other_page
+    )
+
+    empty_ctx = FakeContext([])
+    created_page = WhoScoredScraper._select_cdp_page(FakeBrowser([empty_ctx]))
+    assert created_page is empty_ctx.created
+
+    with pytest.raises(WhoScoredScraperError, match="No browser context"):
+        WhoScoredScraper._select_cdp_page(FakeBrowser([]))
+
+
+def test_scraper_cdp_mode_js_and_html_fallback() -> None:
+    """Checks CDP scraping via JS extraction, HTML fallback, and clean disconnect."""
+
+    class FakePage:
+        def __init__(self, eval_result: object, html: str = "") -> None:
+            self.url = "https://www.whoscored.com/"
+            self._eval_result = eval_result
+            self._html = html
+            self.navigated: list[str] = []
+
+        def goto(self, url: str, wait_until: str, timeout: int) -> None:
+            assert wait_until == "domcontentloaded"
+            assert timeout > 0
+            self.navigated.append(url)
+
+        def evaluate(self, script: str, saved_keys: list[str]) -> object:
+            assert "savedKeys" in script
+            assert "matchCentreData" in saved_keys
+            return self._eval_result
+
+        def content(self) -> str:
+            return self._html
+
+    class FakeBrowser:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakePlaywright:
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    # Primary JS extraction path
+    scraper = WhoScoredScraper(
+        cdp_url="http://127.0.0.1:9222",
+        timeout_seconds=1,
+        poll_interval=0.0,
+    )
+    js_page = FakePage(
+        {
+            "savedArgs": {
+                "matchCentreData": {"score": "1 : 0", "events": [{"id": 1}]},
+                "matchCentreEventTypeJson": {"pass": 1},
+                "formationIdNameMappings": {"2": "442"},
+            },
+            "pageArgs": [
+                {"key": "matchCentreData", "type": "object", "size": 2, "preview": "{...}"},
+            ],
+        },
+    )
+    browser = FakeBrowser()
+    pw = FakePlaywright()
+    scraper._cdp_page = js_page
+    scraper._cdp_browser = browser
+    scraper._playwright = pw
+
+    data = scraper.scrape_match(12345)
+    assert js_page.navigated == ["https://www.whoscored.com/matches/12345/live/"]
+    assert data["matchId"] == 12345
+    assert data["_matchCentreEventTypeJson"] == {"pass": 1}
+    assert data["_formationIdNameMappings"] == {"2": "442"}
+
+    # HTML fallback path when JS extraction returns None
+    html = (
+        '<script>require.config.params["args"] = {'
+        'matchCentreData: {"score": "2 : 2", "events": []},'
+        'matchCentreEventTypeJson: {"goal": 16},'
+        'formationIdNameMappings: {"1": "433"}};</script>'
+    )
+    scraper._cdp_page = FakePage(None, html=html)
+    fallback_data = scraper.scrape_match(67890)
+    assert fallback_data["matchId"] == 67890
+    assert fallback_data["score"] == "2 : 2"
+    assert fallback_data["_matchCentreEventTypeJson"] == {"goal": 16}
+
+    scraper.close()
+    assert browser.closed is True
+    assert pw.stopped is True
+    assert scraper._cdp_page is None
+    assert scraper._cdp_browser is None
+    assert scraper._playwright is None
+
+
+def test_main_cli_and_pipeline_cdp_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks `--cdp-url` CLI parsing defaults and forwarding into `WhoScoredScraper`."""
+    assert parse_cli_args([]).cdp_url is None
+    assert parse_cli_args(["--cdp-url"]).cdp_url == WhoScoredScraper.DEFAULT_CDP_URL
+    assert parse_cli_args(["--cdp-url", "http://127.0.0.1:9333"]).cdp_url == (
+        "http://127.0.0.1:9333"
+    )
+
+    seen_cdp_urls: list[str | None] = []
+
+    class RecordingScraper:
+        def __init__(self, headless: bool = False, cdp_url: str | None = None) -> None:
+            seen_cdp_urls.append(cdp_url)
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+            pass
+
+        def scrape_match(self, match_id: int) -> dict[str, object]:
+            return {
+                "matchId": match_id,
+                "score": "0 : 0",
+                "home": {"name": "Home"},
+                "away": {"name": "Away"},
+            }
+
+    monkeypatch.setattr("src.main.WhoScoredScraper", RecordingScraper)
+    run_pipeline(
+        match_ids=[101],
+        output_dir=tmp_path / "output",
+        raw_dir=tmp_path / "raw",
+        export_combined=False,
+        cdp_url="http://127.0.0.1:9333",
+    )
+    assert seen_cdp_urls == ["http://127.0.0.1:9333"]

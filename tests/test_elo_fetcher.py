@@ -217,3 +217,37 @@ def test_build_match_elo_table_offline_cache_only(tmp_path: Path) -> None:
     m2 = df.loc[df["match_id"] == 2].iloc[0]
     assert bool(m2["has_both_elo"]) is False
     assert m2["home_match_method"] == "national_team"
+
+
+def test_alias_overrides_b_team_and_localized_countries() -> None:
+    """Explicit aliases beat reserve-team exact matches and localized country names resolve."""
+    directory = pd.DataFrame(
+        [
+            {"country_code": "ESP", "slug": "Valladolid", "club_name": "Valladolid"},
+            {"country_code": "ESP", "slug": "real-valladolid-b", "club_name": "Real Valladolid"},
+            {"country_code": "ESP", "slug": "Depor", "club_name": "Depor"},
+            {"country_code": "ESP", "slug": "Barcelona", "club_name": "Barcelona"},
+            {"country_code": "ENG", "slug": "Leeds", "club_name": "Leeds"},
+        ],
+    )
+
+    assert match_club_in_directory("Real Valladolid", "Spain", directory) == (
+        "Valladolid",
+        "Valladolid",
+        "alias",
+    )
+    assert match_club_in_directory("Deportivo", "Spain", directory) == (
+        "Depor",
+        "Depor",
+        "alias",
+    )
+    assert match_club_in_directory("Barcelona", "Spagna", directory) == (
+        "Barcelona",
+        "Barcelona",
+        "exact",
+    )
+    assert match_club_in_directory("Leeds", "İngiltere", directory) == (
+        "Leeds",
+        "Leeds",
+        "exact",
+    )
